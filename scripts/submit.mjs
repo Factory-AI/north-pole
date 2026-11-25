@@ -38,6 +38,8 @@ export function parsePlayerCode(text) {
 export function testOutcome(need) {
   const outcome = need?.outputs?.tests;
   if (outcome === 'success' || outcome === 'failure') return outcome;
+  // A step cancelled by the job timeout is a test run that never finished (a hang in the player's code), not a setup problem.
+  if (outcome === 'cancelled') return 'failure';
   if (outcome === undefined || outcome === '') return need?.result === 'success' ? 'success' : need?.result === 'failure' ? 'failure' : 'did-not-run';
   return 'did-not-run';
 }
