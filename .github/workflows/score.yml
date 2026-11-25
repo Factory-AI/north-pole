@@ -1,0 +1,98 @@
+name: Santa's Factory
+
+# Every push runs each department's tests, then reports the results to the Guildmas board.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wrapping:
+    outputs:
+      tests: ${{ steps.report.outputs.tests }}
+    name: Wrapping
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: tests
+        run: node scripts/run-department.mjs wrapping
+      - id: report
+        if: ${{ always() }}
+        run: echo "tests=${{ steps.tests.outcome }}" >> "$GITHUB_OUTPUT"
+
+  night_shift:
+    outputs:
+      tests: ${{ steps.report.outputs.tests }}
+    name: Night Shift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: tests
+        run: node scripts/run-department.mjs night-shift
+      - id: report
+        if: ${{ always() }}
+        run: echo "tests=${{ steps.tests.outcome }}" >> "$GITHUB_OUTPUT"
+
+  village:
+    outputs:
+      tests: ${{ steps.report.outputs.tests }}
+    name: Village
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: tests
+        run: node scripts/run-department.mjs village
+      - id: report
+        if: ${{ always() }}
+        run: echo "tests=${{ steps.tests.outcome }}" >> "$GITHUB_OUTPUT"
+
+  naughty_list:
+    outputs:
+      tests: ${{ steps.report.outputs.tests }}
+    name: Naughty List
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: tests
+        run: node scripts/run-department.mjs naughty-list
+      - id: report
+        if: ${{ always() }}
+        run: echo "tests=${{ steps.tests.outcome }}" >> "$GITHUB_OUTPUT"
+
+  # Always runs and never fails: a red department job above means failing tests,
+  # not a broken submission.
+  submit:
+    name: Submit score
+    needs: [wrapping, night_shift, village, naughty_list]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/submit.mjs
+        continue-on-error: true
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SCORE_API_URL: ${{ vars.SCORE_API_URL }}

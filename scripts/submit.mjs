@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+// CI only. Sends the department results and your player code to the Guildmas score API.
+// Whatever happens here (bad code, network, server errors), this script exits 0 so that
+// submission problems never turn a push red. Test failures are reported by the department jobs.
+import { appendFileSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { DEPARTMENTS } from './departments.mjs';
+
+const DEFAULT_URL = 'https://factory.com/guildmas/api/score';
+const PLACEHOLDER = 'PASTE-YOUR-PLAYER-CODE-HERE';
+const PLAYER_CODE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const MAX_ATTEMPTS = 3;
+const MAX_RETRY_AFTER_SECONDS = 20;
+const REQUEST_TIMEOUT_MS = 15_000;
+
+/**
+ * Reads the player code out of player.txt: comment lines (#) and blank lines are ignored,
+ * the placeholder does not count.
+ * @param {string} text contents of player.txt
+ * @returns {string | null} the code, or null when none was pasted
+ */
+export function parsePlayerCode(text) {
+  const lines = text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#') && line !== PLACEHOLDER);
+  return lines[0] ?? null;
+}
+
+/**
+ * The outcome of a department's test step: "success" or "failure" when the tests ran, "skipped"
+ * or "cancelled" when the job broke before reaching them (checkout, Node setup, a cancelled run).
+ * Falls back to the job result when the step outcome was not reported.
+ * @param {{ result?: string, outputs?: { tests?: string } } | undefined} need
+ * @returns {'success' | 'failure' | 'did-not-run'}
+ */
+export function testOutcome(need) {
+  const outcome = need?.outputs?.tests;
+  if (outcome === 'success' || outcome === 'failure') return outcome;
+  // A step cancelled by the job timeout is a test run that never finished (a hang in the player's code), not a setup problem.
+  if (outcome === 'cancelled') return 'failure';
+  if (outcome === undefined || outcome === '') return need?.result === 'success' ? 'success' : need?.result === 'failure' ? 'failure' : 'did-not-run';
+  return 'did-not-run';
+}
+
+/**
+ * Maps the GitHub `needs` context to department results. Only passing tests count.
+ * @param {Record<string, { result?: string, outputs?: { tests?: string } }>} needs
+ * @returns {Record<string, boolean>}
+ */
+export function resultsFromNeeds(needs) {
+  return Object.fromEntries(DEPARTMENTS.map(({ key }) => [key, testOutcome(needs[key]) === 'success']));
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function summarize(lines) {
+  console.log(lines.join('\n'));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    try {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
+    } catch {
+      // The summary is a nicety.
+    }
+  }
+}
+
+const OUTCOME_LABELS = { success: 'tests pass', failure: 'tests fail', 'did-not-run': 'did not run (GitHub setup problem, push again)' };
+
+function table(needs, lit) {
+  const rows = DEPARTMENTS.map(({ key, name, specialist }) => {
+    const onBoard = lit ? lit.includes(key) : null;
+    return `| ${name} (${specialist}) | ${OUTCOME_LABELS[testOutcome(needs[key])]} | ${onBoard === null ? '-' : onBoard ? 'lit' : 'not lit'} |`;
+  });
+  return ['| Department | This push | On the board |', '| --- | --- | --- |', ...rows];
+}
+
+async function post(url, body) {
+  let last = 'no attempt made';
+  let rateLimited = false;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (response.status === 200) return { ok: true, json: await response.json().catch(() => ({})) };
+      if (response.status === 429) {
+        // Wait the advertised time once, then give up: the limit is per player code.
+        if (rateLimited) return { ok: false, status: 429 };
+        rateLimited = true;
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) : 5;
+        await sleep(seconds * 1000);
+        continue;
+      }
+      if (response.status >= 500) {
+        last = `HTTP ${response.status}`;
+        if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
+        continue;
+      }
+      return { ok: false, status: response.status };
+    } catch (error) {
+      last = error instanceof Error ? error.name : 'network error';
+      if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
+    }
+  }
+  return { ok: false, status: null, reason: last };
+}
+
+async function main() {
+  let text = '';
+  try {
+    text = readFileSync(new URL('../player.txt', import.meta.url), 'utf8');
+  } catch {
+    // Treated like an empty file below.
+  }
+  const code = parsePlayerCode(text);
+  if (code === null) {
+    summarize([
+      '### No player code yet, skipping the score',
+      '',
+      'Paste your player code into `player.txt`, commit and push. Your department tests still ran above.',
+    ]);
+    return;
+  }
+  if (!PLAYER_CODE_PATTERN.test(code)) {
+    summarize(['### player.txt does not look like a player code, skipping the score', '', 'It should contain only the code from your Guildmas ticket, with no quotes or spaces.']);
+    return;
+  }
+  // Mask before anything else can print it.
+  console.log(`::add-mask::${code}`);
+
+  let needs = {};
+  try {
+    needs = JSON.parse(process.env.NEEDS_JSON ?? '{}');
+  } catch {
+    // No results means every department counts as failed.
+  }
+  const results = resultsFromNeeds(needs);
+  const url = process.env.SCORE_API_URL?.trim() || DEFAULT_URL;
+  const body = {
+    player_code: code,
+    repo: process.env.GITHUB_REPOSITORY ?? '',
+    sha: process.env.GITHUB_SHA ?? '',
+    run_id: process.env.GITHUB_RUN_ID ?? '',
+    results,
+  };
+
+  if (process.env.SUBMIT_DRY_RUN === '1') {
+    summarize(['Dry run, not sending:', JSON.stringify({ ...body, player_code: '***' })]);
+    return;
+  }
+
+  const outcome = await post(url, body);
+  if (outcome.ok) {
+    const lit = Array.isArray(outcome.json.lit) ? outcome.json.lit : [];
+    summarize([`### Score sent: ${lit.length}/${DEPARTMENTS.length} departments lit`, '', ...table(needs, lit)]);
+    return;
+  }
+  const reasons = {
+    400: 'The score service rejected the request. This is unexpected: ask for help in the event channel and mention this run.',
+    404: 'The score service does not know this player code. Check that player.txt holds exactly the code from your Guildmas ticket.',
+    429: 'Too many submissions in a short time. Wait a minute and push again.',
+  };
+  const why = reasons[outcome.status] ?? `The score service could not be reached (${outcome.status ?? outcome.reason}). Your tests are fine; push again in a bit.`;
+  summarize(['### Score not recorded', '', why, '', ...table(needs, null)]);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch(() => {
+    console.log('Score submission hit an unexpected error and was skipped.');
+  });
+}
