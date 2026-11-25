@@ -29,12 +29,26 @@ export function parsePlayerCode(text) {
 }
 
 /**
- * Maps the GitHub `needs` context to department results. Only a job that succeeded counts.
- * @param {Record<string, { result?: string }>} needs
+ * The outcome of a department's test step: "success" or "failure" when the tests ran, "skipped"
+ * or "cancelled" when the job broke before reaching them (checkout, Node setup, a cancelled run).
+ * Falls back to the job result when the step outcome was not reported.
+ * @param {{ result?: string, outputs?: { tests?: string } } | undefined} need
+ * @returns {'success' | 'failure' | 'did-not-run'}
+ */
+export function testOutcome(need) {
+  const outcome = need?.outputs?.tests;
+  if (outcome === 'success' || outcome === 'failure') return outcome;
+  if (outcome === undefined || outcome === '') return need?.result === 'success' ? 'success' : need?.result === 'failure' ? 'failure' : 'did-not-run';
+  return 'did-not-run';
+}
+
+/**
+ * Maps the GitHub `needs` context to department results. Only passing tests count.
+ * @param {Record<string, { result?: string, outputs?: { tests?: string } }>} needs
  * @returns {Record<string, boolean>}
  */
 export function resultsFromNeeds(needs) {
-  return Object.fromEntries(DEPARTMENTS.map(({ key }) => [key, needs[key]?.result === 'success']));
+  return Object.fromEntries(DEPARTMENTS.map(({ key }) => [key, testOutcome(needs[key]) === 'success']));
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,11 +64,12 @@ function summarize(lines) {
   }
 }
 
-function table(results, lit) {
+const OUTCOME_LABELS = { success: 'tests pass', failure: 'tests fail', 'did-not-run': 'did not run (GitHub setup problem, push again)' };
+
+function table(needs, lit) {
   const rows = DEPARTMENTS.map(({ key, name, specialist }) => {
-    const passed = results[key];
     const onBoard = lit ? lit.includes(key) : null;
-    return `| ${name} (${specialist}) | ${passed ? 'tests pass' : 'tests fail'} | ${onBoard === null ? '-' : onBoard ? 'lit' : 'not lit'} |`;
+    return `| ${name} (${specialist}) | ${OUTCOME_LABELS[testOutcome(needs[key])]} | ${onBoard === null ? '-' : onBoard ? 'lit' : 'not lit'} |`;
   });
   return ['| Department | This push | On the board |', '| --- | --- | --- |', ...rows];
 }
@@ -141,7 +156,7 @@ async function main() {
   const outcome = await post(url, body);
   if (outcome.ok) {
     const lit = Array.isArray(outcome.json.lit) ? outcome.json.lit : [];
-    summarize([`### Score sent: ${lit.length}/${DEPARTMENTS.length} departments lit`, '', ...table(results, lit)]);
+    summarize([`### Score sent: ${lit.length}/${DEPARTMENTS.length} departments lit`, '', ...table(needs, lit)]);
     return;
   }
   const reasons = {
@@ -150,7 +165,7 @@ async function main() {
     429: 'Too many submissions in a short time. Wait a minute and push again.',
   };
   const why = reasons[outcome.status] ?? `The score service could not be reached (${outcome.status ?? outcome.reason}). Your tests are fine; push again in a bit.`;
-  summarize(['### Score not recorded', '', why, '', ...table(results, null)]);
+  summarize(['### Score not recorded', '', why, '', ...table(needs, null)]);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

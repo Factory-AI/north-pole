@@ -16,7 +16,7 @@ function offsetFormatter(zone) {
   return formatter;
 }
 
-/** Midnight of `date` read as if it were UTC; the "wall clock" value that a zone's local midnight must match. */
+/** Midnight of `date` read as if it were UTC; the "wall clock" value that a zone's local time must match. */
 function wallClockMs(date) {
   const match = DATE_PATTERN.exec(date);
   if (match) {
@@ -24,10 +24,6 @@ function wallClockMs(date) {
     if (new Date(wall).toISOString().slice(0, 10) === date) return wall;
   }
   throw new RangeError(`invalid date: ${date}`);
-}
-
-function nextDate(date) {
-  return new Date(wallClockMs(date) + DAY).toISOString().slice(0, 10);
 }
 
 /**
@@ -43,17 +39,65 @@ export function zoneOffsetMinutes(zone, instantMs) {
     .formatToParts(instantMs)
     .find((part) => part.type === 'timeZoneName').value;
   if (label === 'GMT') return 0;
-  const match = /^GMT([+-]\d{2})/.exec(label);
+  const match = /^GMT([+-])(\d{2}):(\d{2})$/.exec(label);
   if (!match) throw new RangeError(`unsupported offset ${label} in ${zone}`);
-  return Number(match[1]) * 60;
+  const hours = Number(match[2]);
+  return match[1] === '-' ? -hours * 60 : hours * 60;
 }
 
 /**
- * The instant at which a calendar day begins in a zone.
+ * Calendar arithmetic on `YYYY-MM-DD` dates.
  *
- * If DST skips local midnight, the day begins at the transition instant (the
- * first instant of that date that exists). If local midnight happens twice, the
- * earlier instant is returned.
+ * @param {string} date Calendar date.
+ * @param {number} days Integer number of days to add; negative goes back.
+ * @returns {string} The resulting date.
+ * @throws {RangeError} For an invalid date or a non-integer `days`.
+ */
+export function addDays(date, days) {
+  if (!Number.isInteger(days)) throw new RangeError(`days must be an integer: ${days}`);
+  return new Date(wallClockMs(date) + days * DAY).toISOString().slice(0, 10);
+}
+
+/**
+ * Day of the week of a calendar date.
+ *
+ * @param {string} date Calendar date.
+ * @returns {number} 0 for Sunday, 1 for Monday ... 6 for Saturday.
+ * @throws {RangeError} For an invalid date.
+ */
+export function weekdayOf(date) {
+  return new Date(wallClockMs(date)).getDay();
+}
+
+/**
+ * The instant at which a zone's clocks show a given wall-clock time.
+ *
+ * A wall-clock time that does not exist because DST skipped it is moved forward by the length
+ * of the gap (02:30 in a zone that jumps from 02:00 to 03:00 becomes 03:30). A wall-clock time
+ * that happens twice because the clocks went back refers to the earlier occurrence.
+ *
+ * @param {string} zone IANA zone name.
+ * @param {string} date Calendar date, `YYYY-MM-DD`.
+ * @param {number} minutes Integer minutes since 00:00 on that date, 0 to 1439.
+ * @returns {number} Milliseconds since the Unix epoch.
+ * @throws {RangeError} For an unknown zone, an invalid date or minutes out of range.
+ */
+export function zonedTimeToInstant(zone, date, minutes) {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes >= 24 * 60) {
+    throw new RangeError(`minutes must be an integer from 0 to 1439: ${minutes}`);
+  }
+  const wall = wallClockMs(date) + minutes * MINUTE;
+  const offsets = [zoneOffsetMinutes(zone, wall - DAY), zoneOffsetMinutes(zone, wall + DAY)];
+  const candidates = offsets
+    .map((offset) => wall - offset * MINUTE)
+    .filter((instant, index) => zoneOffsetMinutes(zone, instant) === offsets[index]);
+  if (candidates.length > 0) return Math.max(...candidates);
+  return wall - offsets[0] * MINUTE;
+}
+
+/**
+ * The instant at which a calendar day begins in a zone, that is the first instant at which the
+ * zone's clocks show that date (when DST skips midnight, the instant of the clock change).
  *
  * @param {string} zone IANA zone name.
  * @param {string} date Calendar date, `YYYY-MM-DD`.
@@ -61,8 +105,7 @@ export function zoneOffsetMinutes(zone, instantMs) {
  * @throws {RangeError} For an unknown zone or a date that does not exist.
  */
 export function utcInstantOfLocalMidnight(zone, date) {
-  const wall = wallClockMs(date);
-  return wall - zoneOffsetMinutes(zone, wall) * MINUTE;
+  return zonedTimeToInstant(zone, date, 0);
 }
 
 /**
@@ -74,10 +117,21 @@ export function utcInstantOfLocalMidnight(zone, date) {
  * @throws {RangeError} For an unknown zone or a non-finite instant.
  */
 export function localDateOf(zone, instantMs) {
-  const local = new Date(instantMs + zoneOffsetMinutes(zone, instantMs) * MINUTE);
-  const month = String(local.getMonth() + 1).padStart(2, '0');
-  const day = String(local.getDate()).padStart(2, '0');
-  return `${local.getFullYear()}-${month}-${day}`;
+  const shifted = instantMs + zoneOffsetMinutes(zone, instantMs) * MINUTE;
+  return new Date(shifted).toISOString().slice(0, 10);
+}
+
+/**
+ * The wall-clock time of day that a zone's clocks show at an instant.
+ *
+ * @param {string} zone IANA zone name.
+ * @param {number} instantMs Milliseconds since the Unix epoch.
+ * @returns {number} Whole minutes since 00:00 local time, 0 to 1439. Seconds are dropped.
+ * @throws {RangeError} For an unknown zone or a non-finite instant.
+ */
+export function localMinutesOf(zone, instantMs) {
+  const wall = instantMs + zoneOffsetMinutes(zone, instantMs) * MINUTE;
+  return Math.floor((wall % DAY) / MINUTE);
 }
 
 /**
@@ -89,5 +143,5 @@ export function localDateOf(zone, instantMs) {
  * @throws {RangeError} For an unknown zone or a date that does not exist.
  */
 export function dayLengthMinutes(zone, date) {
-  return (utcInstantOfLocalMidnight(zone, nextDate(date)) - utcInstantOfLocalMidnight(zone, date)) / MINUTE;
+  return (utcInstantOfLocalMidnight(zone, addDays(date, 1)) - utcInstantOfLocalMidnight(zone, date)) / MINUTE;
 }

@@ -44,7 +44,7 @@ function createClock() {
         await new Promise((resolve) => setImmediate(resolve));
         if (settled) break;
         const next = [...timers.values()].sort((a, b) => a.at - b.at || a.id - b.id)[0];
-        assert.ok(next, 'deadlock: nothing is scheduled but runJobs has not finished');
+        assert.ok(next, 'pending timers while runJobs is unfinished');
         now = Math.max(now, next.at);
         timers.delete(next.id);
         next.resolve();
@@ -55,7 +55,7 @@ function createClock() {
   return clock;
 }
 
-test('runJobs returns outcomes in input order even when jobs finish out of order', async () => {
+test('runJobs: three jobs of different durations with concurrency 3', async () => {
   const clock = createClock();
   const job = (name, ms) => async () => {
     await clock.work(ms);
@@ -72,7 +72,7 @@ test('runJobs returns outcomes in input order even when jobs finish out of order
   assert.equal(clock.now, 30);
 });
 
-test('runJobs reports failures as outcomes and never rejects because of a job', async () => {
+test('runJobs: synchronous and asynchronous values and errors', async () => {
   const clock = createClock();
   const asyncBoom = new Error('async boom');
   const syncBoom = new Error('sync boom');
@@ -100,7 +100,7 @@ test('runJobs reports failures as outcomes and never rejects because of a job', 
   assert.equal(outcomes[1].error, asyncBoom);
 });
 
-test('runJobs never exceeds the concurrency limit and starts waiting jobs, in order, as slots free up', async () => {
+test('runJobs: concurrency 2 with four jobs and concurrency 3 with seven jobs', async () => {
   const clock = createClock();
   const starts = [];
   let running = 0;
@@ -136,7 +136,7 @@ test('runJobs never exceeds the concurrency limit and starts waiting jobs, in or
   assert.equal(second.now, 30);
 });
 
-test('a job keeps its concurrency slot while it waits to retry', async () => {
+test('runJobs: concurrency 1 with a retrying job followed by a second job', async () => {
   const clock = createClock();
   const log = [];
   let calls = 0;
@@ -160,7 +160,7 @@ test('a job keeps its concurrency slot while it waits to retry', async () => {
   );
 });
 
-test('runJobs makes up to retries + 1 attempts, passing the 1-based attempt number', async () => {
+test('runJobs: attempt numbers and attempt counts with retries 0 and 2', async () => {
   const clock = createClock();
   const seen = [];
   const flaky = (attempt) => {
@@ -190,7 +190,7 @@ test('runJobs makes up to retries + 1 attempts, passing the 1-based attempt numb
   assert.equal(errors.length, 1);
 });
 
-test('runJobs waits for a growing backoff between attempts, but not after the last one', async () => {
+test('runJobs: backoff sleeps with default and custom options', async () => {
   const clock = createClock();
   const fail = () => {
     throw new Error('nope');
@@ -208,7 +208,7 @@ test('runJobs waits for a growing backoff between attempts, but not after the la
   assert.deepEqual(calm.sleeps, []);
 });
 
-test('backoffDelay grows by the factor and is capped at maxBackoffMs', () => {
+test('backoffDelay: defaults, a custom factor, maxBackoffMs and invalid retry numbers', () => {
   assert.deepEqual([1, 2, 3].map((retry) => backoffDelay(retry)), [100, 200, 400]);
   assert.deepEqual([1, 2, 3].map((retry) => backoffDelay(retry, { backoffMs: 10, backoffFactor: 3 })), [10, 30, 90]);
   const capped = { backoffMs: 100, backoffFactor: 2, maxBackoffMs: 500 };
@@ -219,7 +219,7 @@ test('backoffDelay grows by the factor and is capped at maxBackoffMs', () => {
   assert.throws(() => backoffDelay(1.5), RangeError);
 });
 
-test('runJobs applies the backoff cap between attempts', async () => {
+test('runJobs: retries 4 with backoffMs 100 and maxBackoffMs 250', async () => {
   const clock = createClock();
   const fail = () => {
     throw new Error('nope');
@@ -228,7 +228,7 @@ test('runJobs applies the backoff cap between attempts', async () => {
   assert.deepEqual(clock.sleeps, [100, 200, 250, 250]);
 });
 
-test('runJobs times out slow attempts with a JobTimeoutError, which counts as a failed attempt', async () => {
+test('runJobs: timeoutMs 100 with a job that hangs once and a job that hangs always', async () => {
   const clock = createClock();
   const hangsOnce = (attempt) => (attempt === 1 ? clock.work(500) : 'recovered');
   const hangsAlways = () => clock.work(500);
@@ -246,7 +246,7 @@ test('runJobs times out slow attempts with a JobTimeoutError, which counts as a 
   assert.deepEqual(clock.sleeps, [100, 100]);
 });
 
-test('runJobs releases the timeout timer when an attempt succeeds first', async () => {
+test('runJobs: timeoutMs 1000 with three successful jobs', async () => {
   const clock = createClock();
   const outcomes = await clock.drive(
     runJobs([() => 'a', async () => 'b', () => clock.work(40).then(() => 'c')], {
@@ -263,7 +263,7 @@ test('runJobs releases the timeout timer when an attempt succeeds first', async 
   assert.equal(clock.pending, 0);
 });
 
-test('runJobs releases the timeout timer of every failed attempt too', async () => {
+test('runJobs: timeoutMs 1000 with a failing job and retries 1', async () => {
   const clock = createClock();
   const alwaysFails = () => {
     throw new Error('nope');
@@ -288,7 +288,7 @@ test('runJobs releases the timeout timer of every failed attempt too', async () 
   assert.equal(clock.pending, 0);
 });
 
-test('runJobs rejects invalid arguments and accepts an empty job list', async () => {
+test('runJobs: invalid arguments, an empty job list and unlimited concurrency', async () => {
   assert.deepEqual(await runJobs([]), []);
   await assert.rejects(runJobs('nope'), TypeError);
   await assert.rejects(runJobs([() => 1, 'not a function']), TypeError);
@@ -311,4 +311,59 @@ test('runJobs rejects invalid arguments and accepts an empty job list', async ()
     unlimited.map((outcome) => outcome.value),
     [1, 2],
   );
+});
+
+test('runJobs: 8 random workloads with concurrency, retries and timeouts', async () => {
+  let state = 424242;
+  const rng = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let round = 0; round < 8; round += 1) {
+    const clock = createClock();
+    const concurrency = 1 + Math.floor(rng() * 5);
+    const retries = Math.floor(rng() * 3);
+    const timeoutMs = 51;
+    const plans = Array.from({ length: 25 }, () =>
+      Array.from({ length: retries + 1 }, () => {
+        const ms = 1 + Math.floor(rng() * (round < 4 ? 49 : 90));
+        return { kind: rng() < 0.4 ? 'fail' : 'ok', ms: ms === timeoutMs ? ms + 1 : ms };
+      }),
+    );
+    let running = 0;
+    let peak = 0;
+    const calls = plans.map(() => 0);
+    const tasks = plans.map((plan, index) => async (attempt) => {
+      assert.equal(attempt, ++calls[index], 'attempt number of job ' + index);
+      running += 1;
+      peak = Math.max(peak, running);
+      try {
+        await clock.work(plan[attempt - 1].ms);
+        if (plan[attempt - 1].kind === 'fail') throw new Error('job ' + index + ' attempt ' + attempt);
+        return index;
+      } finally {
+        running -= 1;
+      }
+    });
+    const outcomes = await clock.drive(runJobs(tasks, { concurrency, retries, timeoutMs, backoffMs: 5, sleep: clock.sleep }));
+    const label = 'round ' + round + ' (concurrency ' + concurrency + ', retries ' + retries + ')';
+    // A timed-out attempt keeps running in the background, so only rounds without timeouts can be measured this way.
+    if (round < 4) assert.ok(peak <= concurrency, 'peak concurrency ' + peak + ', ' + label);
+    if (round < 4) assert.equal(clock.pending, 0, 'pending timers, ' + label);
+    plans.forEach((plan, index) => {
+      const good = plan.findIndex(({ kind, ms }) => kind === 'ok' && ms <= timeoutMs);
+      const outcome = outcomes[index];
+      if (good >= 0) {
+        assert.deepEqual(outcome, { status: 'fulfilled', value: index, attempts: good + 1 }, 'job ' + index + ', ' + label);
+      } else {
+        assert.equal(outcome.status, 'rejected', 'job ' + index + ', ' + label);
+        assert.equal(outcome.attempts, retries + 1, 'job ' + index + ', ' + label);
+        const last = plan[retries];
+        assert.equal(outcome.error instanceof JobTimeoutError, last.ms > timeoutMs, 'error of job ' + index + ', ' + label);
+      }
+    });
+  }
 });

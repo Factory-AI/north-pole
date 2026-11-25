@@ -1,7 +1,5 @@
 import { utcInstantOfLocalMidnight } from './midnight.js';
 
-const HOUR = 3_600_000;
-
 /**
  * @typedef {object} Stop
  * @property {number} at Instant (ms since the epoch) at which local midnight arrives.
@@ -20,10 +18,10 @@ export function deliveryOrder(zones, date) {
   const stops = new Map();
   for (const zone of new Set(zones)) {
     const at = utcInstantOfLocalMidnight(zone, date);
-    const bucket = Math.floor(at / HOUR);
-    const stop = stops.get(bucket);
+    const hour = Math.floor(at / 3_600_000);
+    const stop = stops.get(hour);
     if (stop) stop.zones.push(zone);
-    else stops.set(bucket, { at, zones: [zone] });
+    else stops.set(hour, { at, zones: [zone] });
   }
   return [...stops.values()]
     .sort((a, b) => a.at - b.at)
@@ -40,5 +38,9 @@ export function deliveryOrder(zones, date) {
  *   with `waitMs` the time left until it; `null` if no stop is left.
  */
 export function nextStop(order, nowMs) {
-  throw new Error('not implemented');
+  let next = null;
+  for (const stop of order) {
+    if (stop.at >= nowMs && (next === null || stop.at < next.at)) next = stop;
+  }
+  return next && { at: next.at, zones: [...next.zones], waitMs: next.at - nowMs };
 }

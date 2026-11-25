@@ -5,7 +5,8 @@ const NUMERIC_COLUMNS = [
   ['height_mm', 'height'],
   ['weight_g', 'weight'],
 ];
-const DIGITS_ONLY = /^\d+$/;
+const TRUE_WORDS = new Set(['true', 'yes', 'y', '1']);
+const FALSE_WORDS = new Set(['false', 'no', 'n', '0', '']);
 
 /**
  * @typedef {object} ManifestItem
@@ -29,9 +30,7 @@ const DIGITS_ONLY = /^\d+$/;
  */
 
 /**
- * Splits CSV text into records of fields.
- * Handles a leading BOM, quoted fields (commas, line breaks and "" escapes inside),
- * CRLF or LF record terminators, and tracks the physical line each record starts on.
+ * Splits CSV text into records of fields, each with the line it starts on.
  *
  * @param {string} text
  * @returns {{ line: number, fields: { value: string, quoted: boolean }[], unterminated: boolean }[]}
@@ -43,6 +42,8 @@ function readRecords(text) {
   let value = '';
   let quoted = false;
   let inQuotes = false;
+  let line = 1;
+  let recordLine = 1;
 
   const endField = () => {
     fields.push({ value: quoted ? value : value.trim(), quoted });
@@ -51,8 +52,9 @@ function readRecords(text) {
   };
   const endRecord = (unterminated) => {
     endField();
-    records.push({ line: records.length + 1, fields, unterminated });
+    records.push({ line: recordLine, fields, unterminated });
     fields = [];
+    recordLine = line;
   };
 
   for (let i = 0; i < source.length; i += 1) {
@@ -72,9 +74,8 @@ function readRecords(text) {
     } else if (char === ',') {
       endField();
     } else if (char === '\n') {
+      line += 1;
       endRecord(false);
-    } else if (char === '\r' && source[i + 1] === '\n') {
-      // The CR of a CRLF terminator is not part of any field.
     } else {
       value += char;
     }
@@ -93,7 +94,10 @@ function isBlank(record) {
 }
 
 function parseFragile(raw) {
-  return raw !== '' && raw !== '0';
+  const word = raw.toLowerCase();
+  if (TRUE_WORDS.has(word)) return true;
+  if (FALSE_WORDS.has(word)) return false;
+  return null;
 }
 
 function readItem(row, columns) {
@@ -117,13 +121,16 @@ function readItem(row, columns) {
   const numbers = {};
   for (const [column, key] of NUMERIC_COLUMNS) {
     const raw = cell(column);
-    const parsed = DIGITS_ONLY.test(raw) ? Number(raw) : Number.NaN;
+    const parsed = Number.parseInt(raw, 10);
     if (!Number.isSafeInteger(parsed) || parsed <= 0) {
       return fail('invalid-number', column, `${column} must be a positive integer, got "${raw}"`);
     }
     numbers[key] = parsed;
   }
   const fragile = parseFragile(cell('fragile'));
+  if (fragile === null) {
+    return fail('invalid-boolean', 'fragile', `fragile must be true or false, got "${cell('fragile')}"`);
+  }
   return {
     item: {
       id: cell('id'),
@@ -180,4 +187,29 @@ export function parseManifest(text) {
     else items.push(result.item);
   }
   return { items, errors };
+}
+
+const HEADER_ROW = 'id,recipient,length_mm,width_mm,height_mm,weight_g,fragile,note';
+
+function quoteField(value) {
+  const needsQuotes = /[",\r\n]/.test(value);
+  return needsQuotes ? `"${value.replaceAll('"', '""')}"` : value;
+}
+
+/**
+ * Writes items back to manifest CSV, the inverse of `parseManifest`.
+ * The header is `id,recipient,length_mm,width_mm,height_mm,weight_g,fragile,note`,
+ * records end with `\n` (including the last one) and `fragile` is written as `true` or `false`.
+ * Quoted fields use `""` escapes. `parseManifest` reads the output back to the same items.
+ *
+ * @param {Omit<import('./manifest.js').ManifestItem, 'line'>[]} items
+ * @returns {string}
+ */
+export function serializeManifest(items) {
+  const rows = items.map((item) =>
+    [item.id, item.recipient, item.length, item.width, item.height, item.weight, item.fragile ? 'true' : 'false', item.note ?? '']
+      .map((value) => quoteField(String(value)))
+      .join(','),
+  );
+  return `${[HEADER_ROW, ...rows].join('\n')}\n`;
 }

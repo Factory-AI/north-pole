@@ -1,6 +1,6 @@
 # Village (The Foreman)
 
-The village has to be built before Christmas: a pile of tasks that depend on each other, a workshop that turns raw materials into toys, and a budget to split between the elves' guilds. This department plans all of it.
+The village has to be built before Christmas: a pile of tasks that depend on each other, a workshop that turns raw materials into toys, a budget to split between the elves' guilds, a calendar of working days, and a fleet of sleds to load. This department plans all of it.
 
 Run the tests from the repository root:
 
@@ -8,169 +8,60 @@ Run the tests from the repository root:
 npm run test:village
 ```
 
-The source is in `src/`, the tests in `test/`. A department is lit when every test passes. Do not edit the tests; they and this file are the specification.
+The source is in `src/`, the tests (and a few reviewed data sets in `test/fixtures/`) in `test/`. A department is lit when every test passes. Do not edit the tests or the fixtures; they and this file are the specification.
 
 ## Conventions
 
-- Plain JavaScript ES modules, no dependencies. Everything is deterministic: the same input always gives the same output, in the same order.
-- None of the functions modify their arguments.
-- Task ids and item names are strings. Compare and sort them with plain `<` / `>` (UTF-16 code-unit order), never with `localeCompare`: `"Zinc"` sorts before `"brass"`.
-- Errors: `GraphError` (from `graph.js`) for a malformed task graph, `RangeError` for an argument value that is not allowed. Exact conditions are listed per function.
+- Plain JavaScript ES modules, no dependencies. Results are deterministic: the same input gives the same output in the same order. Functions never modify their arguments.
+- Task ids and item names are strings and are ordered by UTF-16 code units: `"Zinc"` sorts before `"brass"`.
+- `GraphError` (from `graph.js`, with a string `code`) reports a malformed task graph; `RangeError` reports an argument value that is not allowed. Messages are free text.
+- Times are whole days from day 0 and intervals are half-open: start 3 with duration 2 finishes at 5 and occupies days 3 and 4. A duration of 0 is a milestone. Money is integer cents.
 
-## Modules
+Modules: `graph.js`, `schedule.js`, `materials.js`, `ledger.js`, `calendar.js`, `sleds.js`, `reschedule.js`. Each function's signature and JSDoc in `src/` states its argument and result shapes; this file only fixes what the shapes do not say.
 
-`graph.js`, `schedule.js`, `materials.js` and `ledger.js`. `schedule.js` and `materials.js` use `graph.js`.
+## graph.js
 
-### graph.js
+A task is `{ id, deps? }`; `deps` lists the ids that must come first (missing means none, a repeated id counts once).
 
-A **task** is `{ id: string, deps?: string[] }`. `deps` lists the ids of tasks that must come first. A missing `deps` means no dependencies. Listing the same id twice in `deps` counts once.
+- `GraphError` codes: `DUPLICATE_ID` (`id`), `SELF_DEPENDENCY` (`id`), `MISSING_DEPENDENCY` (`id`, `dependency`), `CYCLE` (`cycle`), `UNKNOWN_ID` (`id`). Everything below reports them in that order of precedence: the first duplicate id, then (task by task, dep by dep, in input order) the first self or missing dependency, and only then a cycle.
+- `topoSort(tasks)` returns ids so that every task follows its dependencies. Among tasks that are ready, the one listed earliest in `tasks` goes first: `[d(deps a), a, b]` gives `a, d, b`.
+- `findCycle(tasks)` returns `null` or one cycle `[x, ..., x]` where each id depends on the next; `topoSort` throws `CYCLE` with the same array as `error.cycle`. Which cycle: let *stuck* be the tasks `topoSort` cannot place (cycle members and everything depending on them). Start at the stuck task listed first, repeatedly move to the first stuck id in the current task's `deps`, until a task repeats. The cycle is the walk from that task's first visit on, closed with that task again.
+- `dependentsOf(tasks, id)` lists every direct or transitive dependent once, in `topoSort` order, excluding `id`. Unknown `id` is `UNKNOWN_ID` (after the graph checks above).
+- `transitiveReduction(tasks)` drops each dependency that another dependency of the same task already implies, directly or through any chain. It returns copies of the tasks in the original order, each with a `deps` array (always present, deduplicated, in the original order) of what is left. Reachability does not change. Graph errors as for `topoSort`.
 
-#### `class GraphError extends Error`
+## schedule.js
 
-Has `name === 'GraphError'`, a string `code`, and extra properties per code (below). `message` is free text and is not tested.
+A job is `{ id, duration, deps? }`.
 
-| `code` | When | Extra properties |
-| --- | --- | --- |
-| `DUPLICATE_ID` | two tasks share an id | `id` |
-| `SELF_DEPENDENCY` | a task lists its own id in `deps` | `id` |
-| `MISSING_DEPENDENCY` | a task lists an id that is not a task | `id` (the task), `dependency` (the unknown id) |
-| `CYCLE` | the dependencies form a cycle | `cycle` (see `findCycle`) |
-| `UNKNOWN_ID` | `dependentsOf` is asked about an id that is not a task | `id` |
+- `schedule(tasks)` is the usual critical-path calculation with an unlimited crew: earliest start/finish, latest start/finish that keep the project's `makespan` (0 for an empty plan), `slack = lateStart - start`. Entries come in `topoSort` order. Graph errors come first, then a duration that is not an integer `>= 0` is a `RangeError`.
+- `criticalPath` is one path: begin with the job listed first in `tasks` that nothing depends on and whose `finish === makespan`; then step to the first id in the current job's `deps` whose `finish` equals the current job's `start`, until there is none. Return the ids first job first.
+- `scheduleWithCrew(tasks, crewSize)` returns `{ makespan, tasks: [{ id, start, finish }] }` (entries in `topoSort` order) for `crewSize` workers; `crewSize` must be an integer `>= 1` (`RangeError`). A job with positive duration holds one worker from start to finish, and the worker is free again on the finish day. A milestone needs no worker and starts the moment its dependencies are done. Simulate from `t = 0`: while some ready job can start (dependencies all finished by `t`, and a worker free unless it is a milestone), start the one with the smaller `lateStart` from the unlimited `schedule`, ties to the job listed earlier; look again after every start (a milestone can release more work at the same `t`). When nothing can start, move `t` to the earliest finish after `t` among started jobs.
 
-#### `topoSort(tasks): string[]`
+## materials.js
 
-Returns the task ids in a valid build order: every task comes after all of its dependencies.
+A recipe book maps an item to `{ makes?, needs? }` (a batch consumes `needs` and yields `makes`, default 1). An item with no recipe is raw.
 
-Ordering rule (exact): repeat until every task is placed; among the tasks whose dependencies are all already placed, take the one that is listed **earliest in `tasks`**. Example: `[d(deps a), a, b]` gives `a, d, b` (after `a`, task `d` is ready and is listed before `b`).
+- `explode(recipes, orders)` makes `ceil(demand / makes)` batches of each crafted item, where an item's demand is its total over the whole recipe tree. Ingredients are consumed per whole batch; surplus is reported but not reused. `items` (crafted) and `raw` are sorted by name; only items reachable from the orders appear and are validated. Order quantities, `makes` and `needs` quantities must be positive integers (`RangeError`). Recipes that reach each other throw `GraphError` `CYCLE`; to get a stable path treat each reachable item as a task whose `deps` are its ingredient names, with both the tasks and the `deps` sorted by name.
+- `buyList(raw, stock, packs?)` turns a raw list into a shopping list using the formulas in its JSDoc (stock is used first, the rest is bought in whole packs, no pack size means 1, an item missing from `stock` has none). Lines keep the input order.
 
-Validation, in this order, before any sorting:
+## ledger.js
 
-1. `DUPLICATE_ID`: the first id that appears a second time.
-2. Then going through the tasks in input order, and each task's `deps` in order: `SELF_DEPENDENCY` or `MISSING_DEPENDENCY` for the first offending entry.
-3. Only when all of that passes: `CYCLE`.
+- `allocate(totalCents, weights)` is the largest-remainder method on exact arithmetic (totals and weights may reach `Number.MAX_SAFE_INTEGER`). Equal remainders go to the lower index first. A negative total is the mirror image of the positive one and no share is ever `-0`.
+- `costBill(rawLines, prices)` prices each line at `quantity * cents / per` rounded to a whole cent with halves rounding up, and the total is the sum of the rounded lines. An item without its own entry in `prices`, or an invalid price, is a `RangeError`.
+- `earnedValue(items, asOfDay)` follows the standard definitions of budget at completion, planned value, earned value, actual cost, variances and the CPI/SPI indices, with these conventions: planned value of an item is pro rata by days elapsed between its `start` and `finish` (the whole budget from `finish`, nothing up to `start`); planned and earned value are rounded to whole cents per item, halves away from zero, and then summed; `cpi` and `spi` are rounded to two decimals, halves away from zero, from the exact ratio; `eacCents = round(bac * ac / ev)` and `etcCents = eac - ac`. A figure whose divisor is zero is `null` (`eacCents` and `etcCents` need both `ev` and `ac` above zero). Invalid days or item fields are a `RangeError`.
 
-So an unknown dependency is reported even when a cycle exists somewhere else in the graph.
+## calendar.js
 
-#### `findCycle(tasks): string[] | null`
+Dates are ISO `'YYYY-MM-DD'` strings; a day number counts days from 1970-01-01. A calendar is `{ weekend?, holidays? }` with weekday numbers 0 = Sunday to 6 = Saturday (default `[0, 6]`) and ISO holiday dates; a calendar with no working day is a `RangeError`, as is any malformed or impossible date.
 
-Returns `null` when the graph has no cycle, otherwise one cycle as an array `[x, ..., x]` that starts and ends with the same id and where each id depends on the next one. It throws the same `DUPLICATE_ID` / `SELF_DEPENDENCY` / `MISSING_DEPENDENCY` errors as `topoSort`. `topoSort` throws `CYCLE` with this same array as `error.cycle`.
+- `addWorkDays(date, n, calendar)`: zero days gives the first working day on or after `date`; each further day moves to the next working day.
+- `workDaysBetween(from, to, calendar)` counts working days `d` with `from <= d < to` (0 when `to <= from`); `workingDaysIn` lists them.
+- `scheduleOnCalendar(tasks, startDate, calendar)` puts `schedule(tasks)` on the calendar: working day 0 is the first working day on or after `startDate` and schedule time `t` is the start of working day `t`. A job's `startDate` is the date of working day `start`; its `finishDate` is the date of the last day it works (working day `finish - 1`), or `startDate` for a milestone. The project `finishDate` is the date of working day `max(makespan - 1, 0)`.
 
-Which cycle (exact rule): let *stuck* be the tasks that cannot be placed by the ordering above (the cycle members plus every task that depends, directly or not, on a cycle). Start at the stuck task listed first in `tasks`. Repeatedly move to the first id in the current task's `deps` (in listed order) that is itself stuck, until you reach a task you have already visited. The cycle is the part of the walk from that task's first visit to the end, followed by that task again. Tasks that merely depend on the cycle are not part of the result.
+## sleds.js
 
-Example: `a deps [c]`, `b deps [a]`, `c deps [b]` gives `['a', 'c', 'b', 'a']`. Example: `deploy deps [b]`, `b deps [c]`, `c deps [b]` (listed in that order) gives `['b', 'c', 'b']`, not `deploy`.
+`packSleds(items, sled)` is first-fit decreasing. Items that can never fit an empty sled (too heavy, too bulky, or fragile when `maxFragile` is 0) are `unplaceable`, sorted by id. The others go in this order: heavier first, then larger volume first, then id ascending; each goes on the first sled, in opening order, that stays within the weight, volume and fragile-count limits, or on a new sled. A sled lists its ids in the order they were placed. Invalid capacities or sizes, or a repeated id, are a `RangeError`.
 
-#### `dependentsOf(tasks, id): string[]`
+## reschedule.js
 
-Every task that directly or transitively depends on `id` (what slips if `id` slips), each once, `id` itself excluded, in `topoSort` order. Throws `UNKNOWN_ID` when `id` is not a task, and any error `topoSort` throws for the graph (those are checked first).
-
-### schedule.js
-
-A **job** is `{ id: string, duration: number, deps?: string[] }`. `duration` is a whole number of days; `0` is a **milestone** (a gate, a sign-off). Times are whole days counted from day 0. Intervals are half-open: a job with `start: 3` and `duration: 2` has `finish: 5` and occupies days 3 and 4.
-
-#### `schedule(tasks)`
-
-Plans the jobs assuming as many workers as needed. Returns:
-
-```js
-{
-  makespan,      // the day the whole project is finished
-  tasks: [       // one entry per job, in topoSort order
-    { id, start, finish, lateStart, lateFinish, slack },
-  ],
-  criticalPath,  // array of ids, see below
-}
-```
-
-- `start` (earliest start): 0 for a job without dependencies, otherwise the largest `finish` among its dependencies. `finish = start + duration`.
-- `makespan`: the largest `finish` over all jobs (0 for an empty plan).
-- `lateFinish`: the latest day the job may finish without delaying the project. A job that nothing depends on has `lateFinish = makespan`; otherwise it is the smallest `lateStart` among the jobs that depend on it. `lateStart = lateFinish - duration`.
-- `slack = lateStart - start` (equal to `lateFinish - finish`). A job with slack 0 is critical.
-- `criticalPath` (exact rule): start from the job that is listed first in `tasks` among those that **no other job depends on** and that have `finish === makespan`. Then repeatedly step to the **first id in the current job's `deps`** (in listed order) whose `finish` equals the current job's `start`, until the job has no such dependency. Return the ids from the first job of the chain to the last. An empty plan gives `[]`.
-
-Example: `a(3)`, `b(2) after a`, `c(4) after a`, `d(1) after b and c` gives `makespan: 8`, `b` has `start 3, finish 5, lateStart 5, lateFinish 7, slack 2`, and `criticalPath: ['a', 'c', 'd']`.
-
-Errors: any `GraphError` that `topoSort` would throw is thrown first. Then every `duration` must be an integer `>= 0`, otherwise `RangeError` (so `-1`, `1.5`, `NaN`, `'3'`, `undefined` and `null` are all rejected, and `0` is fine).
-
-#### `scheduleWithCrew(tasks, crewSize)`
-
-Plans the same jobs when only `crewSize` workers are available. Returns:
-
-```js
-{
-  makespan,                       // largest finish (0 for an empty plan)
-  tasks: [{ id, start, finish }], // one entry per job, in topoSort order
-}
-```
-
-Rules:
-
-- A job with `duration > 0` occupies exactly one worker from `start` until `finish`. A worker is free again at the day its job finishes (a job finishing at day 5 frees its worker for a job starting at day 5).
-- A milestone (`duration 0`) needs no worker: it can start the moment its dependencies are finished, even when every worker is busy, and it finishes at once.
-- A job is **ready** at time `t` when it has not started and every dependency has `finish <= t`.
-- Simulation (exact): set `t = 0`. Repeat: among the ready jobs that can start now (a milestone always can; any other job only when fewer than `crewSize` workers are busy at `t`), pick the one with the highest priority and start it at `t`. When no job can start, advance `t` to the earliest `finish` that is greater than `t` among the jobs that have already started. Stop when every job has started. After each start the set of ready jobs is looked at again, so a milestone started at `t` can make its dependents ready at the same `t`.
-- Priority: the smaller `lateStart` in the unlimited-crew `schedule(tasks)` first; equal `lateStart`s go to the job listed earlier in `tasks`.
-
-Example with a single worker: `a(3)`, `b(2) after a`, `c(4) after a`, `d(1) after b and c`. At day 3 both `b` (lateStart 5) and `c` (lateStart 3) are ready, so `c` goes first: `a 0-3`, `c 3-7`, `b 7-9`, `d 9-10`, `makespan 10`. With two workers the plan equals the unlimited one (`makespan 8`).
-
-Errors: `RangeError` unless `crewSize` is an integer `>= 1`; then everything `schedule(tasks)` throws.
-
-### materials.js
-
-A **recipe book** maps an item name to `{ makes?: number, needs?: { [item: string]: number } }`. One batch of the recipe consumes the quantities in `needs` and produces `makes` units (default 1; `needs` defaults to `{}`). An item with no recipe is a **raw material**. Recipes may use other crafted items, so shared sub-assemblies are normal (many toys use the same wheels).
-
-#### `explode(recipes, orders)`
-
-`orders` maps an item name (crafted or raw) to the quantity wanted. Returns:
-
-```js
-{
-  items: [{ item, demand, batches, produced, surplus }], // crafted items
-  raw:   [{ item, quantity }],                           // raw materials
-}
-```
-
-Both arrays are sorted by item name in plain code-unit order (see Conventions). Only items reachable from the orders appear.
-
-- `demand`: the total units of the item needed: what is ordered directly plus what the batches of every other crafted item consume. This total is taken over the whole recipe tree **before** rounding.
-- `batches = ceil(demand / makes)`, computed **once per item** from the total demand, never per use.
-- `produced = batches * makes` and `surplus = produced - demand`. Surplus is only reported: it is not used for other items.
-- Each batch consumes the full `needs` quantities, so the ingredients of an item are `needs[x] * batches`, regardless of surplus.
-- A raw material's `quantity` is the total consumed by the batches of all crafted items plus anything ordered directly.
-
-Example (see the tests for more): `wheel` makes 6 from 1 rubber and 2 axle-pins; 28 wheels are needed in total (20 for 5 trains and 8 for 2 cars): `batches 5`, `produced 30`, `surplus 2`, rubber 5, axle-pin 10. Rounding the 20 and the 8 separately (4 + 2 batches) would wrongly use 6 batches.
-
-Errors:
-
-- `RangeError` when an order quantity, a `makes` value or a `needs` quantity is not a positive integer. Only recipes reachable from the orders are checked.
-- `GraphError` with `code: 'CYCLE'` and `cycle` (same format as `findCycle`) when reachable recipes depend on each other. Treat each item as a task whose `deps` are its ingredient names sorted in code-unit order, and the tasks as the reachable items sorted in code-unit order, to get the same cycle every time. A cycle among recipes that no order reaches is ignored.
-
-### ledger.js
-
-All money is integer cents.
-
-#### `allocate(totalCents, weights): number[]`
-
-Splits `totalCents` between parties in proportion to `weights` (largest remainder method). Returns one share per weight, in the same order; the shares are integers and add up to exactly `totalCents`.
-
-- The exact share of party `i` is `|total| * weights[i] / sum(weights)`. Each party first gets the integer part of its exact share.
-- The cents still unassigned are handed out one each to the parties with the largest fractional remainders. Remainders that are **mathematically** equal tie, and ties go to the lower index first. Do not compare floating-point fractions: totals and weights can be as large as `Number.MAX_SAFE_INTEGER`, and the arithmetic must be exact.
-- A weight of 0 always gets 0.
-- A negative `totalCents` is the mirror image: `allocate(-t, w)` is `allocate(t, w)` with every share negated. The result never contains `-0`. A total of 0 gives all zeros.
-
-Examples: `allocate(100, [1, 1, 1])` is `[34, 33, 33]`; `allocate(7, [1, 1, 3])` is `[2, 1, 4]`; `allocate(5, [1, 4, 10])` is `[1, 1, 3]` (all three remainders are 1/3); `allocate(-100, [1, 1, 1])` is `[-34, -33, -33]`.
-
-Throws `RangeError` when `totalCents` is not a safe integer, when `weights` is not a non-empty array, when a weight is not a non-negative safe integer, or when every weight is 0.
-
-#### `costBill(rawLines, prices)`
-
-Prices a bill of raw materials (for example `explode(...).raw`). `prices` maps an item name to `{ cents, per? }`: the price is `cents` for every `per` units (`per` defaults to 1). Returns:
-
-```js
-{ lines: [{ item, quantity, totalCents }], totalCents }
-```
-
-- `lines` keep the order of `rawLines`.
-- A line costs `quantity * cents / per` rounded to a whole cent, halves rounding **up** (2.5 becomes 3). The bill's `totalCents` is the sum of the rounded lines, not a rounded sum.
-- An empty bill costs 0.
-
-Throws `RangeError` when an item has no own entry in `prices`, or when a price's `cents` is not a non-negative safe integer, or its `per` is not a positive safe integer.
+`reschedule(tasks, progress, today)` re-plans a running build with an unlimited crew. A `done` task keeps its real `start` and `finish`; a `running` task keeps its `start` and finishes at `today + remaining`; every other task is pending and starts at the later of `today` and the latest finish among its dependencies, keeping its planned duration (a pending milestone has length 0). A task with progress needs all its dependencies done. `slip` is the new makespan minus the original plan's, and `moved` lists the tasks (in `schedule` order) that now finish later than originally planned. Unknown ids in `progress` are `UNKNOWN_ID`; any other invalid input is a `RangeError`; graph and duration errors are those of `schedule`.

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseManifest } from '../src/manifest.js';
+import { parseManifest, serializeManifest } from '../src/manifest.js';
+import { assertSameList, createRng, readFixture, readJsonFixture } from './support.js';
 
 const HEADER = 'id,recipient,length_mm,width_mm,height_mm,weight_g,fragile,note';
 
 const summarize = (errors) => errors.map(({ line, code, column }) => ({ line, code, column }));
 
-test('parses a complete row into an item with numeric fields', () => {
+test('parseManifest: one complete row', () => {
   const { items, errors } = parseManifest(`${HEADER}\ng1,Ann,200,100,50,500,true,Handle with care\n`);
   assert.deepEqual(errors, []);
   assert.deepEqual(items, [
@@ -24,7 +25,7 @@ test('parses a complete row into an item with numeric fields', () => {
   ]);
 });
 
-test('matches header names case-insensitively in any order and ignores unknown columns', () => {
+test('parseManifest: header with mixed case, reordered and extra columns', () => {
   const text = 'Weight_G , ID,Recipient,extra,HEIGHT_MM,Width_mm,length_mm\n 500,g9, Bo ,zzz,50,100,200\n';
   const { items, errors } = parseManifest(text);
   assert.deepEqual(errors, []);
@@ -43,7 +44,7 @@ test('matches header names case-insensitively in any order and ignores unknown c
   ]);
 });
 
-test('quoted fields keep commas, escaped quotes and their surrounding spaces', () => {
+test('parseManifest: quoted fields with commas, doubled quotes and padding spaces', () => {
   const text = [
     HEADER,
     'g1,"Smith, Ann",200,100,50,500,false,"She said ""hi"" ,  "',
@@ -58,7 +59,7 @@ test('quoted fields keep commas, escaped quotes and their surrounding spaces', (
   assert.equal(items[1].note, '');
 });
 
-test('keeps line breaks inside quoted fields and accepts CRLF record endings', () => {
+test('parseManifest: quoted note with line breaks in a CRLF file', () => {
   const text = `${HEADER}\r\ng1,Ann,200,100,50,500,false,"line one\r\nline two\nline three"\r\ng2,Bo,1,1,1,1,true,plain\r\n`;
   const { items, errors } = parseManifest(text);
   assert.deepEqual(errors, []);
@@ -69,7 +70,7 @@ test('keeps line breaks inside quoted fields and accepts CRLF record endings', (
   assert.equal(items[1].fragile, true);
 });
 
-test('strips a leading BOM, skips blank lines and accepts a missing final newline', () => {
+test('parseManifest: BOM, blank lines and no final newline', () => {
   const text = `\uFEFF${HEADER}\n\n  \ng1,Ann,200,100,50,500,false,\n\n\ng2,Bo,10,20,30,40,true,x`;
   const { items, errors } = parseManifest(text);
   assert.deepEqual(errors, []);
@@ -82,7 +83,7 @@ test('strips a leading BOM, skips blank lines and accepts a missing final newlin
   );
 });
 
-test('fragile accepts true/yes/y/1 and false/no/n/0/empty in any letter case', () => {
+test('parseManifest: fragile column with ten different spellings', () => {
   const cases = [
     ['true', true],
     ['TRUE', true],
@@ -102,7 +103,7 @@ test('fragile accepts true/yes/y/1 and false/no/n/0/empty in any letter case', (
   }
 });
 
-test('an unrecognised fragile value is an invalid-boolean error and the row is dropped', () => {
+test('parseManifest: fragile value "maybe" next to a valid row', () => {
   const { items, errors } = parseManifest(`${HEADER}\ng1,Ann,1,1,1,1,maybe,\ng2,Bo,1,1,1,1,true,`);
   assert.deepEqual(summarize(errors), [{ line: 2, code: 'invalid-boolean', column: 'fragile' }]);
   assert.deepEqual(
@@ -111,14 +112,14 @@ test('an unrecognised fragile value is an invalid-boolean error and the row is d
   );
 });
 
-test('error line numbers are physical lines, counting quoted line breaks and blank lines', () => {
+test('parseManifest: error line in a file with a multi-line note and a blank line', () => {
   const text = `${HEADER}\ng1,Ann,200,100,50,500,false,"a\nb\nc"\n\ng2,Bo,x,100,50,500,false,\n`;
   const { items, errors } = parseManifest(text);
   assert.deepEqual(summarize(errors), [{ line: 6, code: 'invalid-number', column: 'length_mm' }]);
   assert.equal(items[0].line, 2);
 });
 
-test('each bad row yields one error for its first failing check and good rows survive', () => {
+test('parseManifest: file with one bad row for each kind of error', () => {
   const text = [
     HEADER,
     '  ,Ann,1,1,1,1,false,',
@@ -150,7 +151,29 @@ test('each bad row yields one error for its first failing check and good rows su
   );
 });
 
-test('missing required columns are reported on the header line and no items are returned', () => {
+test('parseManifest: length_mm written as "200", " 200", 9007199254740991 and 9007199254740992', () => {
+  const text = [
+    HEADER,
+    'a1,Ann,"200",1,1,1,false,',
+    'a2,Ann," 200",1,1,1,false,',
+    'a3,Ann,9007199254740991,1,1,1,false,',
+    'a4,Ann,9007199254740992,1,1,1,false,',
+  ].join('\n');
+  const { items, errors } = parseManifest(text);
+  assert.deepEqual(
+    items.map((item) => [item.id, item.length]),
+    [
+      ['a1', 200],
+      ['a3', 9007199254740991],
+    ],
+  );
+  assert.deepEqual(summarize(errors), [
+    { line: 3, code: 'invalid-number', column: 'length_mm' },
+    { line: 5, code: 'invalid-number', column: 'length_mm' },
+  ]);
+});
+
+test('parseManifest: header without width_mm and weight_g', () => {
   const { items, errors } = parseManifest('\n\nid,recipient,length_mm,height_mm\ng1,Ann,1,1\n');
   assert.deepEqual(items, []);
   assert.deepEqual(summarize(errors), [
@@ -159,8 +182,8 @@ test('missing required columns are reported on the header line and no items are 
   ]);
 });
 
-test('an unterminated quote is reported on the line it opened and earlier rows are kept', () => {
-  const text = `${HEADER}\ng1,Ann,200,100,50,500,false,\ng2,Bo,1,1,1,1,false,"never closed\nstill open\n`;
+test('parseManifest: unclosed quote in the third row', () => {
+  const text = `${HEADER}\ng1,Ann,200,100,50,500,false,\ng2,Bo,1,1,1,1,false,"open note\nstill open\n`;
   const { items, errors } = parseManifest(text);
   assert.deepEqual(summarize(errors), [{ line: 3, code: 'unterminated-quote', column: null }]);
   assert.deepEqual(
@@ -169,8 +192,52 @@ test('an unterminated quote is reported on the line it opened and earlier rows a
   );
 });
 
-test('empty text, blank lines only and a header-only manifest produce no items and no errors', () => {
+test('parseManifest: empty text, blank lines and a header row without data', () => {
   for (const text of ['', '\n\n', `${HEADER}\n`]) {
     assert.deepEqual(parseManifest(text), { items: [], errors: [] });
   }
+});
+
+test('serializeManifest: two items, one with a comma, quotes and a line break', () => {
+  const items = [
+    { id: 'g1', recipient: 'Ann', length: 200, width: 100, height: 50, weight: 500, fragile: true, note: '' },
+    { id: 'g2', recipient: 'Smith, Ann', length: 300, width: 200, height: 100, weight: 6000, fragile: false, note: 'say "hi"\nbye' },
+  ];
+  assert.equal(
+    serializeManifest(items),
+    `${HEADER}\ng1,Ann,200,100,50,500,true,\ng2,"Smith, Ann",300,200,100,6000,false,"say ""hi""\nbye"\n`,
+  );
+  assert.equal(serializeManifest([]), `${HEADER}\n`);
+});
+
+test('serializeManifest and parseManifest: 250 generated items (generated)', () => {
+  const rng = createRng(20241224);
+  const tokens = ['a', 'b', 'Z', ' ', '  ', ',', '"', '\n', '\r\n', '\t', 'é', '日本', '😀', 'x y', '\u00a0', '='];
+  const text = (low, high) => Array.from({ length: rng.int(low, high) }, () => rng.pick(tokens)).join('');
+  const items = [];
+  let line = 2;
+  for (let i = 0; i < 250; i += 1) {
+    const item = {
+      id: `g${i}${text(0, 2)}`,
+      recipient: `${text(0, 3)}r${text(0, 3)}`,
+      length: rng.int(1, 99999),
+      width: rng.int(1, 99999),
+      height: rng.int(1, 99999),
+      weight: rng.int(1, 99999),
+      fragile: rng.chance(0.4),
+      note: text(0, 6),
+    };
+    items.push({ ...item, line });
+    line += 1 + [item.id, item.recipient, item.note].join('').split('\n').length - 1;
+  }
+  const parsed = parseManifest(serializeManifest(items.map(({ line: _line, ...item }) => item)));
+  assert.deepEqual(parsed.errors, []);
+  assertSameList(parsed.items, items, 'round trip');
+});
+
+test('parseManifest: holiday-orders.csv (golden)', () => {
+  const { items, errors } = parseManifest(readFixture('holiday-orders.csv'));
+  const expected = readJsonFixture('holiday-orders.parsed.json');
+  assertSameList(items, expected.items, 'items');
+  assertSameList(summarize(errors), expected.errors, 'errors');
 });

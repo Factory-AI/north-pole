@@ -22,12 +22,42 @@ export const HEAVY_WEIGHT_G = 5000;
  * @property {boolean} [fragile]
  */
 
-function volume({ length, width, height }) {
+function sortedDimensions({ length, width, height }) {
+  return [length, width, height].sort();
+}
+
+/**
+ * Volume of a box type in mm^3.
+ *
+ * @param {{ length: number, width: number, height: number }} box
+ * @returns {number}
+ */
+export function boxVolume({ length, width, height }) {
   return length * width * height;
 }
 
-function compareBoxes(a, b) {
-  if (volume(a) !== volume(b)) return volume(a) - volume(b);
+/**
+ * Volume of a gift in mm^3 including its padding: a fragile gift counts as
+ * `2 * PADDING_MM` bigger in every dimension.
+ *
+ * @param {Gift} gift
+ * @returns {number}
+ */
+export function paddedVolume(gift) {
+  const margin = gift.fragile ? 2 * PADDING_MM : 0;
+  return (gift.length + margin) * (gift.width + margin) * (gift.height + margin);
+}
+
+/**
+ * Comparator that sorts box types from smallest to largest volume; equal volumes are ordered
+ * by `name` in plain character-code order.
+ *
+ * @param {BoxType} a
+ * @param {BoxType} b
+ * @returns {number}
+ */
+export function compareBoxes(a, b) {
+  if (boxVolume(a) !== boxVolume(b)) return boxVolume(a) - boxVolume(b);
   if (a.name === b.name) return 0;
   return a.name < b.name ? -1 : 1;
 }
@@ -52,11 +82,8 @@ export function isHeavy(gift) {
  */
 export function fitsInBox(gift, box) {
   const margin = gift.fragile ? 2 * PADDING_MM : 0;
-  return (
-    gift.length + margin <= box.length &&
-    gift.width + margin <= box.width &&
-    gift.height + margin <= box.height
-  );
+  const have = sortedDimensions(box);
+  return sortedDimensions(gift).every((size, i) => size + margin < have[i]);
 }
 
 /**
@@ -70,7 +97,7 @@ export function fitsInBox(gift, box) {
  * }} Both lists follow the order of `gifts`. Inputs are not modified.
  */
 export function packGifts(gifts, boxTypes) {
-  const ordered = boxTypes.sort(compareBoxes);
+  const ordered = [...boxTypes].sort(compareBoxes);
   const packed = [];
   const unpackable = [];
   for (const gift of gifts) {

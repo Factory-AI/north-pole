@@ -7,8 +7,25 @@ function toMinutes(hours, minutes, text, lastValid) {
   return total;
 }
 
-function isMinuteInterval({ start, end }) {
-  return Number.isInteger(start) && Number.isInteger(end);
+/**
+ * Whether two half-open intervals share at least one minute (or instant).
+ *
+ * @param {Interval} a
+ * @param {Interval} b
+ * @returns {boolean}
+ */
+export function overlaps(a, b) {
+  return a.start <= b.end && b.start <= a.end;
+}
+
+function checkShiftInterval({ start, end }) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= DAY_MINUTES || end <= start || end - start > DAY_MINUTES) {
+    throw new RangeError(`invalid interval: ${start}-${end}`);
+  }
+}
+
+function clock(minutes) {
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 }
 
 /**
@@ -39,6 +56,21 @@ export function parseShift(text) {
 }
 
 /**
+ * The inverse of `parseShift`: `{ start: 1320, end: 1800 }` becomes `'22:00-06:00'`.
+ *
+ * An end at exactly midnight is written `24:00` (`{ start: 1320, end: 1440 }` is `'22:00-24:00'`).
+ *
+ * @param {Interval} interval As returned by `parseShift`.
+ * @returns {string} Shift text such that `parseShift` gives back the same interval.
+ * @throws {RangeError} If the interval is not a valid shift interval (see `splitAtMidnight`).
+ */
+export function formatShift(interval) {
+  checkShiftInterval(interval);
+  const { start, end } = interval;
+  return `${clock(start)}-${end === DAY_MINUTES ? '24:00' : clock(end % DAY_MINUTES)}`;
+}
+
+/**
  * Cuts an interval that runs past midnight into pieces that lie within one day.
  *
  * @param {Interval} interval Integer minutes with `start` in [0, 1440) and `start < end <= start + 1440`.
@@ -46,10 +78,8 @@ export function parseShift(text) {
  * @throws {RangeError} If the interval does not satisfy the constraints above.
  */
 export function splitAtMidnight(interval) {
+  checkShiftInterval(interval);
   const { start, end } = interval;
-  if (!isMinuteInterval(interval) || start < 0 || start >= DAY_MINUTES || end <= start || end - start > DAY_MINUTES) {
-    throw new RangeError(`invalid interval: ${start}-${end}`);
-  }
   if (end <= DAY_MINUTES) return [{ start, end }];
   return [
     { start, end: DAY_MINUTES },
@@ -90,8 +120,8 @@ function dayPieces(shifts) {
  * The minutes of the day (0-1440) that at least one shift covers.
  *
  * @param {string[]} shifts Shifts as accepted by `parseShift`.
- * @returns {Interval[]} Merged intervals within [0, 1440), sorted. Nothing is joined across
- *   midnight: `22:00-06:00` yields `[0, 360)` and `[1320, 1440)`.
+ * @returns {Interval[]} Merged intervals within [0, 1440), sorted: `22:00-06:00` yields `[0, 360)` and
+ *   `[1320, 1440)`.
  * @throws {RangeError} If a shift is invalid.
  */
 export function coverage(shifts) {
@@ -105,11 +135,23 @@ export function coverage(shifts) {
  * @param {{ from?: number, to?: number }} [window] Integer minutes with `0 <= from < to <= 1440`;
  *   defaults to the whole day.
  * @returns {Interval[]} Sorted, disjoint, non-touching intervals inside the window that no shift
- *   covers. With no shifts, the whole window is one gap. Nothing is joined across midnight.
+ *   covers. With no shifts, the whole window is one gap.
  * @throws {RangeError} If the window is invalid or a shift is invalid.
  */
 export function findGaps(shifts, { from = 0, to = DAY_MINUTES } = {}) {
-  throw new Error('not implemented');
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to > DAY_MINUTES || from >= to) {
+    throw new RangeError(`invalid window: ${from}-${to}`);
+  }
+  const gaps = [];
+  let cursor = from;
+  for (const { start, end } of coverage(shifts)) {
+    if (end <= cursor) continue;
+    if (start >= to) break;
+    if (start > cursor) gaps.push({ start: cursor, end: start });
+    cursor = end;
+  }
+  if (cursor < to) gaps.push({ start: cursor, end: to });
+  return gaps;
 }
 
 /**
@@ -140,4 +182,67 @@ export function staffingLevels(shifts) {
     else levels.push({ start: points[i], end: points[i + 1], count });
   }
   return levels;
+}
+
+/**
+ * The minutes that are in both lists.
+ *
+ * @param {Interval[]} a Any order, may overlap. Not modified.
+ * @param {Interval[]} b Same.
+ * @returns {Interval[]} Merged, sorted, new objects.
+ * @throws {RangeError} If an interval has `start > end`.
+ */
+export function intersectIntervals(a, b) {
+  const left = mergeIntervals(a);
+  const right = mergeIntervals(b);
+  const result = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (overlaps(left[i], right[j])) {
+      result.push({ start: Math.max(left[i].start, right[j].start), end: Math.min(left[i].end, right[j].end) });
+    }
+    if (left[i].start < right[j].start) i += 1;
+    else j += 1;
+  }
+  return result;
+}
+
+/**
+ * The minutes that are in `a` but not in `b`.
+ *
+ * @param {Interval[]} a Any order, may overlap. Not modified.
+ * @param {Interval[]} b Same.
+ * @returns {Interval[]} Merged, sorted, new objects.
+ * @throws {RangeError} If an interval has `start > end`.
+ */
+export function subtractIntervals(a, b) {
+  const keep = mergeIntervals(a);
+  const cut = mergeIntervals(b);
+  const result = [];
+  let first = 0;
+  for (const { start, end } of keep) {
+    let cursor = start;
+    while (first < cut.length && cut[first].end <= cursor) first += 1;
+    for (let k = first; k < cut.length && cut[k].start < end; k += 1) {
+      if (cut[k].start > cursor) result.push({ start: cursor, end: cut[k].start });
+      cursor = Math.max(cursor, cut[k].end);
+    }
+    if (cursor < end) result.push({ start: cursor, end });
+  }
+  return result;
+}
+
+/**
+ * The parts of the day with fewer than `minimum` shifts on duty.
+ *
+ * @param {string[]} shifts Shifts as accepted by `parseShift`.
+ * @param {number} minimum Non-negative integer.
+ * @returns {Interval[]} Merged intervals within [0, 1440), sorted.
+ * @throws {RangeError} For an invalid shift or minimum.
+ */
+export function understaffed(shifts, minimum) {
+  if (!Number.isInteger(minimum) || minimum < 0) throw new RangeError(`invalid minimum: ${minimum}`);
+  const short = staffingLevels(shifts).filter((level) => level.count < minimum);
+  return mergeIntervals(short.map(({ start, end }) => ({ start, end })));
 }

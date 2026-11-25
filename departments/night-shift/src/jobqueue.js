@@ -129,7 +129,7 @@ export function backoffDelay(
  * @param {number} [options.timeoutMs] Per-attempt limit, a positive finite number; none by default.
  * @param {(ms: number, signal?: AbortSignal) => Promise<void>} [options.sleep] Timer used for backoff
  *   waits (`sleep(ms)`) and attempt timeouts (`sleep(ms, signal)`); aborting the signal must reject
- *   the promise and release the timer. Defaults to one built on `setTimeout`.
+ *   the promise. Defaults to one built on `setTimeout`.
  * @returns {Promise<JobOutcome[]>} One outcome per task, in the order of `tasks`. A failing job never
  *   makes the promise reject.
  * @throws {TypeError} (as a rejection) If `tasks` is not an array of functions or `sleep` is not a function.

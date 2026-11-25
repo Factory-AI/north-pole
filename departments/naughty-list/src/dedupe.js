@@ -1,7 +1,8 @@
 import { namesMatch } from './names.js';
+import { parseInstant } from './instants.js';
 
 function instantOf(timestamp) {
-  const instant = Date.parse(timestamp);
+  const instant = parseInstant(timestamp);
   return Number.isNaN(instant) ? -Infinity : instant;
 }
 
@@ -11,26 +12,41 @@ function compareText(a, b) {
   return 0;
 }
 
-function areLinked(a, b, threshold) {
-  return a.birthdate != null && a.birthdate === b.birthdate && namesMatch(a.name, b.name, threshold);
-}
-
 function clusterIndices(records, threshold) {
-  const clusters = [];
-  records.forEach((record, index) => {
-    const cluster = clusters.find((indices) => areLinked(records[indices[0]], record, threshold));
-    if (cluster) {
-      cluster.push(index);
-    } else {
-      clusters.push([index]);
+  const parent = records.map((_, index) => index);
+  const find = (index) => {
+    let root = index;
+    while (parent[root] !== root) {
+      root = parent[root];
     }
+    for (let node = index; parent[node] !== root; ) {
+      const next = parent[node];
+      parent[node] = root;
+      node = next;
+    }
+    return root;
+  };
+  for (let a = 0; a < records.length; a++) {
+    for (let b = a + 1; b < records.length; b++) {
+      const rootA = find(a);
+      const rootB = find(b);
+      if (rootA === rootB) continue;
+      if (!namesMatch(records[a].name, records[b].name, threshold)) continue;
+      if (records[a].birthdate == null || records[a].birthdate !== records[b].birthdate) continue;
+      parent[b] = rootA;
+    }
+  }
+  const clusters = new Map();
+  records.forEach((_, index) => {
+    const root = find(index);
+    clusters.set(root, [...(clusters.get(root) ?? []), index]);
   });
-  return clusters;
+  return [...clusters.values()];
 }
 
 function mergeCluster(members) {
   const oldestFirst = [...members].sort(
-    (x, y) => compareText(x.record.updatedAt, y.record.updatedAt) || y.index - x.index,
+    (x, y) => instantOf(x.record.updatedAt) - instantOf(y.record.updatedAt) || y.index - x.index,
   );
   const merged = {};
   const deedsById = new Map();
@@ -45,7 +61,7 @@ function mergeCluster(members) {
     }
   }
   merged.deeds = [...deedsById.values()].sort(
-    (x, y) => instantOf(x.at) - instantOf(y.at) || compareText(x.id, y.id),
+    (x, y) => compareText(x.at, y.at) || compareText(x.id, y.id),
   );
   merged.mergedIds = members.map(({ record }) => record.id);
   return merged;

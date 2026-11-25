@@ -22,6 +22,7 @@ export function normalizeName(name) {
     .normalize('NFKD')
     .replace(COMBINING_MARKS, '')
     .toLowerCase()
+    .replaceAll('ß', 'ss')
     .replace(DASHES_AND_UNDERSCORES, ' ')
     .replace(NON_NAME_CHARACTERS, '')
     .replace(WHITESPACE_RUNS, ' ')
@@ -38,18 +39,30 @@ export function normalizeName(name) {
  * @returns {number}
  */
 export function levenshtein(a, b) {
-  const left = a;
-  const right = b;
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let i = 1; i <= left.length; i++) {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  let start = 0;
+  while (start < left.length && start < right.length && left[start] === right[start]) {
+    start += 1;
+  }
+  let leftEnd = left.length;
+  let rightEnd = right.length;
+  while (leftEnd > start && rightEnd > start && left[leftEnd - 1] === right[rightEnd - 1]) {
+    leftEnd -= 1;
+    rightEnd -= 1;
+  }
+  const rows = left.slice(start, leftEnd);
+  const columns = right.slice(start, rightEnd);
+  let previous = Array.from({ length: columns.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= rows.length; i++) {
     const current = [i];
-    for (let j = 1; j <= right.length; j++) {
-      const substitution = previous[j - 1] + (left[i - 1] === right[j - 1] ? 0 : 1);
+    for (let j = 1; j <= columns.length; j++) {
+      const substitution = previous[j - 1] + (rows[i - 1] === columns[j - 1] ? 0 : 1);
       current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, substitution);
     }
     previous = current;
   }
-  return previous[right.length];
+  return previous[columns.length];
 }
 
 /**
@@ -85,4 +98,49 @@ export function namesMatch(a, b, threshold = DEFAULT_THRESHOLD) {
     return false;
   }
   return similarity(a, b) >= threshold;
+}
+
+/**
+ * The candidate most similar to `name`, or `null` when none reaches
+ * `threshold`. Equal similarities go to the earlier candidate.
+ *
+ * @param {string} name
+ * @param {string[]} candidates
+ * @param {number} [threshold]
+ * @returns {{ index: number, name: string, similarity: number } | null}
+ */
+export function bestMatch(name, candidates, threshold = DEFAULT_THRESHOLD) {
+  let best = null;
+  candidates.forEach((candidate, index) => {
+    if (!namesMatch(name, candidate, threshold)) return;
+    const score = similarity(name, candidate);
+    if (best === null || score >= best.similarity) {
+      best = { index, name: candidate, similarity: score };
+    }
+  });
+  return best;
+}
+
+function compareCodePoints(a, b) {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index++) {
+    const difference = left[index].codePointAt(0) - right[index].codePointAt(0);
+    if (difference !== 0) return Math.sign(difference);
+  }
+  return Math.sign(right.length - left.length);
+}
+
+/**
+ * Locale-independent ordering of display names: first by normalized form
+ * (accents and case ignored), then by the raw strings. Both comparisons use
+ * Unicode code point order. Returns -1, 0 or 1.
+ *
+ * @param {string} a
+ * @param {string} b
+ * @returns {-1 | 0 | 1}
+ */
+export function compareNames(a, b) {
+  return compareCodePoints(normalizeName(a), normalizeName(b)) || compareCodePoints(a, b);
 }

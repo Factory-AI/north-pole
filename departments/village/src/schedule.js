@@ -35,13 +35,16 @@ export function schedule(tasks) {
   assertDurations(tasks);
   const byId = new Map(tasks.map((task) => [task.id, task]));
 
+  const finishOf = (id) => {
+    const { duration, deps = [] } = byId.get(id);
+    return Math.max(0, ...deps.map(finishOf)) + duration;
+  };
   const early = new Map();
   for (const id of order) {
-    const { duration, deps = [] } = byId.get(id);
-    const start = Math.max(0, ...deps.map((dep) => early.get(dep).finish));
-    early.set(id, { start, finish: start + duration });
+    const finish = finishOf(id);
+    early.set(id, { start: finish - byId.get(id).duration, finish });
   }
-  const makespan = early.get(order.at(-1))?.finish ?? 0;
+  const makespan = Math.max(0, ...[...early.values()].map(({ finish }) => finish));
 
   const successors = new Map(order.map((id) => [id, []]));
   for (const { id, deps = [] } of tasks) {
@@ -49,7 +52,8 @@ export function schedule(tasks) {
   }
   const late = new Map();
   for (const id of order.toReversed()) {
-    const lateFinish = Math.min(makespan, ...successors.get(id).map((next) => late.get(next).lateStart));
+    const following = successors.get(id).map((next) => late.get(next).lateStart);
+    const lateFinish = following.length === 0 ? early.get(id).finish : following[0];
     late.set(id, { lateStart: lateFinish - byId.get(id).duration, lateFinish });
   }
 
@@ -90,5 +94,8 @@ export function schedule(tasks) {
  * @throws {GraphError} / {RangeError} as for `schedule`
  */
 export function scheduleWithCrew(tasks, crewSize) {
-  throw new Error('not implemented');
+  if (!Number.isInteger(crewSize) || crewSize < 1) {
+    throw new RangeError(`crewSize must be a positive integer, got ${crewSize}`);
+  }
+  throw new Error('scheduleWithCrew is not implemented');
 }

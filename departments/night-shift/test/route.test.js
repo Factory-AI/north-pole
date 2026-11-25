@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { localDateOf } from '../src/midnight.js';
 import { deliveryOrder, nextStop } from '../src/route.js';
 
 const at = (iso) => Date.parse(iso);
 
-test('deliveryOrder groups zones that share a midnight and sorts the names in each group', () => {
+test('deliveryOrder: UTC, Paris, London, Berlin, Lagos and Abidjan on 2024-12-25', () => {
   const order = deliveryOrder(
     ['UTC', 'Europe/Paris', 'Europe/London', 'Europe/Berlin', 'Africa/Lagos', 'Africa/Abidjan'],
     '2024-12-25',
@@ -15,7 +16,7 @@ test('deliveryOrder groups zones that share a midnight and sorts the names in ea
   ]);
 });
 
-test('deliveryOrder follows the daylight saving rules of the requested date', () => {
+test('deliveryOrder: UTC, London, Berlin and Lagos on 2024-07-01 and 2024-12-25', () => {
   const zones = ['UTC', 'Europe/London', 'Europe/Berlin', 'Africa/Lagos'];
   assert.deepEqual(deliveryOrder(zones, '2024-07-01'), [
     { at: at('2024-06-30T22:00:00Z'), zones: ['Europe/Berlin'] },
@@ -28,7 +29,7 @@ test('deliveryOrder follows the daylight saving rules of the requested date', ()
   ]);
 });
 
-test('deliveryOrder keeps zones whose midnights differ by minutes as separate stops', () => {
+test('deliveryOrder: Kolkata, Kathmandu, Tongatapu, Chatham, Auckland and Kiritimati on 2024-12-25', () => {
   const order = deliveryOrder(
     ['Asia/Kolkata', 'Pacific/Tongatapu', 'Asia/Kathmandu', 'Pacific/Chatham', 'Pacific/Auckland', 'Pacific/Kiritimati'],
     '2024-12-25',
@@ -42,7 +43,7 @@ test('deliveryOrder keeps zones whose midnights differ by minutes as separate st
   ]);
 });
 
-test('deliveryOrder plans a full run from the date line eastwards to the west', () => {
+test('deliveryOrder: eleven zones on 2024-12-25', () => {
   const order = deliveryOrder(
     [
       'America/Los_Angeles',
@@ -77,7 +78,7 @@ test('deliveryOrder plans a full run from the date line eastwards to the west', 
   );
 });
 
-test('deliveryOrder does not modify its input, collapses repeated zones and accepts an empty list', () => {
+test('deliveryOrder: frozen input with a repeated zone, an empty list and invalid arguments', () => {
   const zones = Object.freeze(['UTC', 'Europe/London', 'UTC']);
   assert.deepEqual(deliveryOrder(zones, '2024-12-25'), [
     { at: at('2024-12-25T00:00:00Z'), zones: ['Europe/London', 'UTC'] },
@@ -88,7 +89,7 @@ test('deliveryOrder does not modify its input, collapses repeated zones and acce
   assert.throws(() => deliveryOrder(['UTC'], '2024-12-32'), RangeError);
 });
 
-test('nextStop returns the first stop strictly after now, with the wait and a copy of the zones', () => {
+test('nextStop: Tokyo, Berlin and New_York stops queried at two instants on 2024-12-24', () => {
   const order = deliveryOrder(['Asia/Tokyo', 'Europe/Berlin', 'America/New_York'], '2024-12-25');
   const before = at('2024-12-24T12:00:00Z');
   const next = nextStop(order, before);
@@ -101,7 +102,7 @@ test('nextStop returns the first stop strictly after now, with the wait and a co
   });
 });
 
-test('nextStop treats a stop at exactly now as reached, returns null after the last one and ignores input order', () => {
+test('nextStop: a query at a stop, after the last stop, an empty route and a shuffled route', () => {
   const order = deliveryOrder(['Asia/Tokyo', 'Europe/Berlin', 'America/New_York'], '2024-12-25');
   assert.equal(nextStop(order, at('2024-12-24T15:00:00Z')).at, at('2024-12-24T23:00:00Z'));
   assert.equal(nextStop(order, at('2024-12-25T05:00:00Z')), null);
@@ -112,4 +113,34 @@ test('nextStop treats a stop at exactly now as reached, returns null after the l
     shuffled.map((stop) => stop.at),
     [order[2].at, order[0].at, order[1].at],
   );
+});
+
+test('deliveryOrder and nextStop: 24 zones on five dates', () => {
+  const zones = [
+    'UTC', 'America/Los_Angeles', 'America/New_York', 'America/St_Johns', 'America/Sao_Paulo', 'America/Havana',
+    'Atlantic/Azores', 'Europe/London', 'Europe/Berlin', 'Europe/Moscow', 'Africa/Cairo', 'Africa/Lagos', 'Asia/Beirut',
+    'Asia/Tehran', 'Asia/Kolkata', 'Asia/Kathmandu', 'Asia/Tokyo', 'Australia/Adelaide', 'Australia/Lord_Howe',
+    'Pacific/Auckland', 'Pacific/Chatham', 'Pacific/Kiritimati', 'Pacific/Pago_Pago', 'Pacific/Apia',
+  ];
+  for (const date of ['2024-03-31', '2024-04-07', '2024-10-27', '2024-11-03', '2024-12-25']) {
+    const order = deliveryOrder(zones, date);
+    const listed = order.flatMap((stop) => stop.zones);
+    assert.deepEqual([...listed].sort(), [...zones].sort(), 'zones on ' + date);
+    for (let i = 1; i < order.length; i += 1) assert.ok(order[i - 1].at < order[i].at, 'stop order on ' + date);
+    for (const stop of order) {
+      assert.deepEqual(stop.zones, [...stop.zones].sort(), 'names in a stop on ' + date);
+      for (const zone of stop.zones) {
+        assert.equal(localDateOf(zone, stop.at), date, zone + ' local date at ' + new Date(stop.at).toISOString());
+        assert.notEqual(localDateOf(zone, stop.at - 1), date, zone + ' local date one millisecond before ' + new Date(stop.at).toISOString());
+      }
+    }
+    assert.deepEqual(deliveryOrder([...zones].reverse(), date), order, 'reversed input on ' + date);
+    let cursor = order[0].at - 1;
+    const visited = [];
+    for (let stop = nextStop(order, cursor); stop && visited.length <= order.length; stop = nextStop(order, cursor)) {
+      visited.push(stop.at);
+      cursor = stop.at;
+    }
+    assert.deepEqual(visited, order.map((stop) => stop.at), 'walking the route with nextStop on ' + date);
+  }
 });

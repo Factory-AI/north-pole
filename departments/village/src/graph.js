@@ -34,6 +34,13 @@ function indexTasks(tasks) {
       if (dep === task.id) {
         throw new GraphError('SELF_DEPENDENCY', `task "${task.id}" depends on itself`, { id: task.id });
       }
+      if (!index.has(dep)) {
+        throw new GraphError(
+          'MISSING_DEPENDENCY',
+          `task "${task.id}" depends on unknown task "${dep}"`,
+          { id: task.id, dependency: dep },
+        );
+      }
     }
   }
   return index;
@@ -41,7 +48,7 @@ function indexTasks(tasks) {
 
 function resolve(tasks) {
   const index = indexTasks(tasks);
-  const waiting = tasks.map((task) => new Set((task.deps ?? []).filter((dep) => index.has(dep))));
+  const waiting = tasks.map((task) => new Set(task.deps ?? []));
   const dependents = tasks.map(() => []);
   waiting.forEach((deps, position) => {
     for (const dep of deps) dependents[index.get(dep)].push(position);
@@ -71,9 +78,9 @@ function walkCycle(tasks, index, stuck) {
   let current = Math.min(...stuck);
   while (!walk.includes(current)) {
     walk.push(current);
-    current = (tasks[current].deps ?? []).map((dep) => index.get(dep)).find((position) => stuck.has(position));
+    current = (tasks[current].deps ?? []).map((dep) => index.get(dep)).findLast((position) => stuck.has(position));
   }
-  return [...walk.slice(walk.indexOf(current)), current].map((position) => tasks[position].id);
+  return [...walk, current].map((position) => tasks[position].id);
 }
 
 /**
@@ -132,4 +139,38 @@ export function dependentsOf(tasks, id) {
     }
   }
   return dependents;
+}
+
+/**
+ * Removes dependencies that are already implied by other dependencies.
+ *
+ * A dependency `d` of task `t` is redundant when another dependency of `t`
+ * depends, directly or through any chain, on `d`. The result keeps the order
+ * of `tasks`; each returned task is a copy of the original with a `deps` array
+ * (always present) holding the non-redundant dependencies, deduplicated, in
+ * their original order. Reachability between tasks is unchanged.
+ *
+ * @param {{ id: string, deps?: string[] }[]} tasks
+ * @returns {{ id: string, deps: string[] }[]}
+ * @throws {GraphError} for every error `topoSort` throws
+ */
+export function transitiveReduction(tasks) {
+  const order = topoSort(tasks);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const ancestors = new Map();
+  const reduced = new Map();
+  for (const id of order) {
+    const deps = [...new Set(byId.get(id).deps ?? [])];
+    const reachable = new Set();
+    for (const dep of deps) {
+      reachable.add(dep);
+      for (const ancestor of byId.get(dep).deps ?? []) reachable.add(ancestor);
+    }
+    ancestors.set(id, reachable);
+    reduced.set(
+      id,
+      deps.filter((dep) => !deps.some((other) => other !== dep && ancestors.get(other).has(dep))),
+    );
+  }
+  return tasks.map((task) => ({ ...task, deps: reduced.get(task.id) }));
 }

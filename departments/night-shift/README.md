@@ -1,9 +1,11 @@
 # Night Shift
 
 Christmas Eve is a relay race against the clock. Midnight arrives at a different moment in every
-time zone, the elves work in shifts that run past midnight, and the sleigh's job runner has to
-keep hundreds of flaky tasks moving without ever running too many at once. The Night Owl keeps
-the clocks. Four modules need your attention; the tests in `test/` are the checklist.
+time zone, the elves work in shifts that run past midnight, scheduled jobs fire on the wall clock of
+the workshop, and the sleigh's job runner has to keep hundreds of flaky tasks moving without ever
+running too many at once. The Night Owl keeps the clocks. Seven modules need your attention; the
+tests in `test/` are the checklist, and each module has a test file with the same name
+(`test/midnight.test.js` and so on). `test/scale.test.js` runs the roster code on a full season of shifts.
 
 ```text
 npm run test:night-shift
@@ -11,208 +13,140 @@ npm run test:night-shift
 TZ=America/Los_Angeles node --test departments/night-shift/test/*.test.js
 ```
 
-Each module has one test file with the same name (`test/midnight.test.js` and so on).
-
 ## Conventions
 
 - **Instant**: an integer number of milliseconds since the Unix epoch, like `Date.now()`.
-- **Zone**: an IANA time zone name such as `Asia/Kolkata`.
-- **Date**: a calendar date string `YYYY-MM-DD`. It must be a real date (`2024-02-30` is not).
-- **Minutes**: integer minutes since 00:00 of a day. A day has 1440 of them.
-- **Interval**: an object `{ start, end }` that includes `start` and excludes `end` (half-open),
-  so `[0, 10)` and `[10, 20)` do not overlap but do touch.
-- The code must work in every machine time zone. The tests run with `TZ=America/Los_Angeles`, so
-  anything that reads the machine's local time gives wrong answers for every other zone. Use
-  `Intl.DateTimeFormat` for time zone arithmetic.
+- **Zone**: an IANA time zone name such as `Asia/Kolkata`. **Date**: a real calendar date `YYYY-MM-DD`.
+- **Minutes**: integer minutes since 00:00 of a day (a day has 1440 of them).
+- **Interval**: `{ start, end }`, half-open: it includes `start` and excludes `end`.
+- Invalid arguments throw `RangeError` (unknown zone, impossible date, bad range and so on) unless a
+  function says otherwise. Strings are ordered by plain code-unit comparison (`'Zed' < 'abe'`).
+- The tests run with `TZ=America/Los_Angeles`; the answers must not depend on the time zone of the machine.
+  `Intl.DateTimeFormat` knows the zones.
+- **Wall-clock times and clock changes.** A wall-clock time that a clock change skipped (02:30 when the
+  clocks jump from 02:00 to 03:00) means the instant that is later by the length of the gap (03:30). A
+  wall-clock time that happens twice means its first occurrence. Every module that turns wall-clock
+  times into instants uses these two rules.
 - No dependencies, no real clock, no randomness. Do not edit the tests.
 
 ## `src/midnight.js`
 
-Time zone arithmetic: when does a calendar day begin somewhere on Earth?
+Time zone arithmetic; everything else builds on it.
 
-### `zoneOffsetMinutes(zone, instantMs)`
-
-Returns the zone's UTC offset in whole minutes at that instant: positive east of UTC
-(`Asia/Tokyo` is `540`), negative to the west (`America/Los_Angeles` in winter is `-480`).
-
-- Offsets are not whole hours everywhere: `Asia/Kolkata` is `330`, `Asia/Kathmandu` is `345`,
-  `America/St_Johns` in winter is `-210`, `Pacific/Chatham` in December is `825`.
-- DST is respected, and a switch takes effect exactly at the transition instant: the offset
-  of `America/Los_Angeles` is `-480` at `2024-03-10T09:59:59.999Z` and `-420` at
-  `2024-03-10T10:00:00.000Z`.
-- Throws `RangeError` for an unknown zone and for an instant that is not a finite number.
-
-### `utcInstantOfLocalMidnight(zone, date)`
-
-Returns the instant at which calendar day `date` begins in `zone`, that is the first instant
-at which the zone's clocks show that date. `utcInstantOfLocalMidnight('Asia/Kolkata', '2024-12-25')`
-is `Date.parse('2024-12-24T18:30:00Z')`.
-
-- The offset that applies is the one in force at local midnight, not the one at UTC midnight.
-  On the day a zone changes its clocks this matters: Auckland's day `2024-04-07` begins at
-  `2024-04-06T11:00:00Z`, while the UTC midnight that precedes it already uses the new offset.
-- If DST skips local midnight (the clocks jump from 23:59 to 01:00), that date begins at the
-  transition instant. `Asia/Beirut` on `2024-03-31` begins at `2024-03-30T22:00:00Z`.
-- If local midnight happens twice (the clocks go back from 01:00 to 00:00), return the earlier
-  instant. `America/Havana` on `2024-11-03` begins at `2024-11-03T04:00:00Z`.
-- Throws `RangeError` for an unknown zone, for a string that is not exactly `YYYY-MM-DD`, and for
-  a date that does not exist (`2024-02-30`, `2024-13-01`, `2023-02-29`).
-
-### `localDateOf(zone, instantMs)`
-
-Returns the `YYYY-MM-DD` date that the zone's clocks show at the instant. At the instant returned
-by `utcInstantOfLocalMidnight(zone, date)` the result is `date`; one millisecond earlier it is
-the previous date. Throws `RangeError` for an unknown zone or a non-finite instant.
-
-### `dayLengthMinutes(zone, date)`
-
-Returns the number of minutes from the start of `date` to the start of the next date in the zone.
-Usually `1440`; `1380` on a day where the clocks go forward an hour, `1500` where they go back.
-Throws `RangeError` like `utcInstantOfLocalMidnight`.
+- `zoneOffsetMinutes(zone, instantMs)`: the zone's UTC offset at that instant in whole minutes, positive
+  east of UTC (`Asia/Tokyo` is `540`).
+- `utcInstantOfLocalMidnight(zone, date)`: the first instant at which the zone's clocks show `date`. When
+  DST skips local midnight, that is the instant of the clock change; when midnight happens twice, the
+  earlier one.
+- `localDateOf(zone, instantMs)`: the `YYYY-MM-DD` the zone's clocks show at the instant.
+- `localMinutesOf(zone, instantMs)`: the wall-clock time of day then, in whole minutes (seconds dropped), 0-1439.
+- `zonedTimeToInstant(zone, date, minutes)`: the instant at which the zone's clocks show `minutes` (an integer
+  0-1439) on `date`, following the two clock-change rules above.
+- `dayLengthMinutes(zone, date)`: minutes from the start of `date` to the start of the next date.
+- `addDays(date, days)`: calendar arithmetic with an integer `days` (negative goes back).
+- `weekdayOf(date)`: `0` for Sunday to `6` for Saturday.
 
 ## `src/route.js`
 
 Santa follows midnight around the globe. Uses `src/midnight.js`.
 
-### `deliveryOrder(zones, date)`
-
-`zones` is an array of zone names, `date` the calendar date whose first instant Santa has to reach
-in every zone. Returns an array of stops `{ at, zones }` in ascending order of `at`, the instant
-of local midnight:
-
-- Zones whose midnight arrives at exactly the same instant share one stop. Zones that differ by
-  even a minute (`Asia/Kolkata` and `Asia/Kathmandu`) are separate stops.
-- Within a stop, zone names are sorted in ascending order of the usual string comparison
-  (`'Africa/Lagos' < 'Europe/Berlin' < 'UTC'`), whatever the input order.
-- A zone name that occurs more than once in the input appears once.
-- The input array is never modified (it may be frozen). An empty array gives `[]`.
-- Daylight saving time follows `date`: `Europe/London` shares a stop with `Africa/Lagos` in July,
-  and with `UTC` in December.
-- Throws `RangeError` for an unknown zone or an invalid date.
-
-### `nextStop(order, nowMs)`
-
-`order` is an array of stops as returned by `deliveryOrder`, but possibly in any order, and it
-is not modified. Returns the stop with the smallest `at` that is **strictly greater** than
-`nowMs`, as a new object `{ at, zones, waitMs }` where `zones` is a copy and `waitMs` is
-`at - nowMs`. A stop whose `at` equals `nowMs` has already been reached, so the following stop is
-returned. Returns `null` when no stop lies ahead (including for an empty `order`).
+- `deliveryOrder(zones, date)`: stops `{ at, zones }` in ascending order of `at`, the instant local midnight of `date`
+  arrives. Zones with exactly the same instant share a stop; names inside a stop are sorted and
+  repeated names collapsed. The input is not modified.
+- `nextStop(order, nowMs)`: given stops in any order, the stop with the smallest `at` that is strictly after
+  `nowMs`, as a new `{ at, zones, waitMs }` (`zones` a copy, `waitMs = at - nowMs`), or `null`.
 
 ## `src/intervals.js`
 
-Shift rosters. Everything is measured in minutes of a day on the line `[0, 1440)`; nothing is
-ever joined across midnight, so a shift from 22:00 to 06:00 is two pieces: `[1320, 1440)` and
-`[0, 360)`.
+Shift rosters, measured in minutes of one day, `[0, 1440)`: a shift from 22:00 to 06:00 is the two pieces
+`[1320, 1440)` and `[0, 360)`.
 
-### `parseShift(text)`
-
-Parses `HH:MM-HH:MM` (exactly two digits for each number, no spaces) into `{ start, end }`.
-
-- Hours are 00-23 and minutes 00-59, except that the end may be `24:00`. The start may not.
-- When the end is at or before the start on the clock, the shift ends on the next day and `end`
-  is increased by 1440. `'22:00-06:00'` gives `{ start: 1320, end: 1800 }`, `'22:00-00:00'` gives
-  `{ start: 1320, end: 1440 }`, `'12:00-11:59'` gives `{ start: 720, end: 2159 }`.
-  `'00:00-24:00'` gives `{ start: 0, end: 1440 }`.
-- Throws `RangeError` for anything else: wrong format or any non-string input, out-of-range hours or
-  minutes (`'08:60-12:00'`, `'25:00-26:00'`, `'24:00-06:00'`, `'08:00-24:30'`), and shifts whose start
-  and end are the same time (`'08:00-08:00'`).
-
-### `splitAtMidnight(interval)`
-
-Cuts an interval that runs past 1440 into pieces that each lie within one day. Input: integer
-`start` in `[0, 1440)` and `end` with `start < end <= start + 1440`. Output: an array of new
-objects in chronological order.
-
-- `end <= 1440`: a single piece, the interval itself (`{1320, 1440}` stays one piece).
-- Otherwise two pieces: `[start, 1440)` and `[0, end - 1440)`.
-- Throws `RangeError` for any input that does not satisfy the constraints above, including
-  non-integers.
-
-### `mergeIntervals(intervals)`
-
-Merges intervals that overlap or touch. Returns new objects sorted by `start`, so that no two
-neighbours overlap or touch. `[0, 100)`, `[10, 20)` and `[30, 40)` merge into `[0, 100)`; `[0, 10)`
-and `[10, 20)` merge into `[0, 20)`.
-
-- The input array and its objects are never modified (they may be frozen) and none of them appears in
-  the result. An empty input gives `[]`.
-- Empty intervals (`start === end`) are dropped.
-- Throws `RangeError` when an interval has `start > end`.
-
-### `coverage(shifts)`
-
-`shifts` is an array of shift strings. Returns the minutes that at least one shift covers as merged
-intervals within `[0, 1440)`: parse each shift, split it at midnight, merge. For example
-`['22:00-06:00', '06:00-14:00']` gives `[{0, 840}, {1320, 1440}]`. An empty list gives `[]`. Throws
-`RangeError` for an invalid shift.
-
-### `findGaps(shifts, window)`
-
-Returns the intervals of the window that no shift covers: sorted by `start`, clipped to the window,
-and with no two of them touching. `window` is `{ from, to }` with defaults `from = 0` and
-`to = 1440`; each can be given alone. With no shifts the whole window is one gap, and with no gap the
-result is `[]`.
-
-- `findGaps(['22:00-06:00', '08:00-16:00'])` gives `[{360, 480}, {960, 1320}]`; with the window
-  `{ from: 300, to: 400 }` it gives `[{360, 400}]`.
-- Throws `RangeError` if the window is not made of integers with `0 <= from < to <= 1440`, and for an
-  invalid shift.
-
-### `staffingLevels(shifts)`
-
-How many shifts are on duty at each minute. Returns an array of `{ start, end, count }` that
-partitions `[0, 1440)` into consecutive segments, with `count` the number of shifts on duty
-throughout the segment (`0` when nobody is).
-
-- Identical shifts count separately: two people on `22:00-06:00` make `count: 2`.
-- Neighbouring segments with the same `count` are one segment. `['00:00-06:00', '06:00-12:00']`
-  gives `[{0, 720, 1}, {720, 1440, 0}]`.
-- No shifts: `[{ start: 0, end: 1440, count: 0 }]`. Throws `RangeError` for an invalid shift.
+- `parseShift(text)`: `'HH:MM-HH:MM'` (two digits each) into `{ start, end }`. An end at or before the start is on the
+  next day and 1440 is added to it (`'22:00-06:00'` is `{ 1320, 1800 }`); `24:00` is allowed as an end only; a shift whose
+  start equals its end is an error.
+- `formatShift(interval)`: the inverse of `parseShift` for an interval that `splitAtMidnight` would accept; an end at exactly
+  midnight is written `24:00` (`'22:00-24:00'`).
+- `splitAtMidnight(interval)`: cuts an interval with integer `start` in `[0, 1440)` and `start < end <= start + 1440`
+  into pieces that each lie within one day, in chronological order; anything else is an error.
+- `mergeIntervals(intervals)`: new objects, sorted, with overlapping and touching intervals joined and empty
+  ones dropped; `start > end` is an error. Inputs are never modified.
+- `overlaps(a, b)`: whether two intervals share at least one minute.
+- `intersectIntervals(a, b)` and `subtractIntervals(a, b)`: the minutes in both lists / in `a` but not in `b`, as
+  merged, sorted new intervals. Each list may be unsorted and self-overlapping; `start > end` is an error, as
+  in `mergeIntervals`.
+- `coverage(shifts)`: merged intervals within one day covered by at least one shift string.
+- `findGaps(shifts, { from = 0, to = 1440 })`: the uncovered intervals inside the window, clipped to it. The
+  window needs integers with `0 <= from < to <= 1440`.
+- `staffingLevels(shifts)`: a partition of `[0, 1440)` into `{ start, end, count }` segments, `count` being the number of
+  shifts on duty (identical shifts count separately). Neighbouring segments with the same count are one.
+- `understaffed(shifts, minimum)`: merged intervals of the day with fewer than `minimum` shifts on duty (`minimum` a non-negative integer).
 
 ## `src/jobqueue.js`
 
 The sleigh's job runner.
 
-### `backoffDelay(retry, options)`
+- `backoffDelay(retry, options)`: `backoffMs * backoffFactor ** (retry - 1)`, never more than `maxBackoffMs`
+  (defaults 100, 2, 30000), not rounded. `retry` counts from 1.
+- `class JobTimeoutError extends Error`: `name` `'JobTimeoutError'`, `message` `job timed out after <timeoutMs>ms`, and a
+  `timeoutMs` property.
+- `runJobs(tasks, options)`: runs an array of functions (called with the 1-based attempt number; they may
+  return a value or a promise, or throw) and resolves to one outcome per task **in task order**:
+  `{ status: 'fulfilled', value, attempts }` or `{ status: 'rejected', error, attempts }` (the last attempt's
+  error). A failing job never rejects the whole run. Options: `concurrency` (default 1, a positive integer or
+  `Infinity`; a job holds its slot for all its attempts), `retries` (default 0), `backoffMs`, `backoffFactor`,
+  `maxBackoffMs`, `timeoutMs` (per attempt, none by default; an attempt that exceeds it fails with
+  `JobTimeoutError` and is retried like any failure) and `sleep`.
+- `sleep(ms, signal?)` returns a promise that resolves after `ms` milliseconds and is how the tests control
+  time (the default uses `setTimeout`). Backoff waits call `sleep(ms)`; each attempt with a timeout calls
+  `sleep(timeoutMs, signal)`, and `runJobs` aborts that signal when the attempt settles; an aborted `sleep` rejects
+  with the signal's reason.
+- Invalid options reject the returned promise: `TypeError` for `tasks` that is not an array of functions or a
+  `sleep` that is not a function, `RangeError` for out-of-range numbers.
 
-Milliseconds to wait before retry number `retry` (counting from 1):
-`backoffMs * backoffFactor ** (retry - 1)`, but never more than `maxBackoffMs`. Options and their
-defaults: `backoffMs = 100`, `backoffFactor = 2`, `maxBackoffMs = 30000`. The result is not rounded.
-Throws `RangeError` unless `retry` is an integer of at least 1.
+## `src/cron.js`
 
-### `class JobTimeoutError extends Error`
+Scheduled jobs on the workshop's wall clock.
 
-Reason used when an attempt exceeds `timeoutMs`. `name` is `'JobTimeoutError'`, `message` is
-`job timed out after <timeoutMs>ms` and `timeoutMs` holds the limit.
+- `parseCron(expr)`: a classic five-field expression (minute, hour, day of month, month, day of week; `*`,
+  numbers, lists, ranges, `/step` after `*` or a range; no names; day of week 0-7 with both 0 and 7 meaning
+  Sunday). Returns `{ minutes, hours, daysOfMonth, months, daysOfWeek, domStar, dowStar }`: sorted unique
+  numbers (Sunday is 0 in `daysOfWeek`) and two booleans telling whether the day-of-month / day-of-week
+  field *starts with* `*`.
+- `nextRun(expr, afterMs, zone)`: the earliest instant strictly after `afterMs` whose wall-clock time in
+  `zone` matches, with the usual cron rule for the two day fields. A matching time that DST skipped
+  fires once, shifted by the gap; one that happens twice fires only at its first occurrence. Gives
+  `null` if nothing matches within the next 8 years (counted as 8 * 366 days of local dates).
+- `nextRuns(expr, afterMs, zone, count)`: up to `count` consecutive runs (a non-negative integer, else
+  `RangeError`); fewer if the schedule runs out.
 
-### `runJobs(tasks, options)`
+## `src/roster.js`
 
-`tasks` is an array of functions. Returns a promise of an array with one outcome per task, **in the
-order of `tasks`**, whatever order the jobs finish in:
+Who works when. Uses `src/midnight.js` and `src/intervals.js`.
 
-- `{ status: 'fulfilled', value, attempts }` or `{ status: 'rejected', error, attempts }`, where
-  `attempts` is the number of attempts made and `error` is the error of the last attempt.
-- A failing job never makes the returned promise reject; the other jobs carry on.
+- `expandRoster(entries, { zone, from, to })`: entries are `{ who, days, shift }` (`days` are weekdays 0-6 on which
+  the shift **starts**, `shift` a shift string in the wall-clock time of `zone`). Every date from `from` to `to`
+  inclusive is visited. Returns `{ who, date, start, end }` (the local start date; instants) sorted by `start`,
+  then `who`, then `end`. Shifts that end after `to` are kept. `from` after `to` or a weekday that is not
+  an integer 0-6 is a `RangeError`.
+- `minutesPerDate(shifts, zone)`: elapsed working minutes per local date for `{ start, end }` instants (whole
+  minutes, possibly overlapping, which then count twice). Returns `[{ date, minutes }]` ascending, without
+  idle dates; `end < start` is an error.
+- `findOverlaps(shifts)`: for `{ who, start, end }` shifts, the index pairs `[i, j]` (`i < j`, sorted) of the
+  same `who` whose half-open ranges overlap; `end < start` is an error. The input can hold a few hundred thousand shifts.
 
-Running a job:
+## `src/ratelimit.js`
 
-- A task is called with the 1-based attempt number. It may return a plain value or a promise, or throw
-  synchronously; throwing and rejecting both count as a failed attempt.
-- **Concurrency**: at most `concurrency` jobs are in progress at once (default `1`; a positive integer or
-  `Infinity`). Jobs start in input order, and a waiting job starts as soon as a slot is free. A job holds
-  its slot for all of its attempts, including while it waits to retry.
-- **Retries**: a failed job is attempted again up to `retries` more times (default `0`), so at most
-  `retries + 1` attempts. Before retry `n` it waits `backoffDelay(n, options)`. It does not wait after
-  the final failed attempt or after a success.
-- **Timeout**: when `timeoutMs` is given (a positive finite number; no timeout by default), an attempt
-  that has not finished after that long fails with `JobTimeoutError` and is retried like any other
-  failure. A result that arrives later is ignored.
-- **Timers**: waits go through `options.sleep`, a function `sleep(ms, signal?)` returning a promise that
-  resolves after `ms` milliseconds. It is how the tests control time. Backoff waits call `sleep(ms)` with
-  no signal. Each attempt with a timeout calls `sleep(timeoutMs, signal)`, and runJobs aborts that signal
-  as soon as the attempt has finished, whatever its result, so that no timer is left running; an aborted
-  `sleep` rejects its promise with the signal's reason and releases its timer. When `sleep` is not
-  given a default built on `setTimeout` is used.
-- Validation (the returned promise rejects): `TypeError` when `tasks` is not an array of functions or
-  `sleep` is not a function; `RangeError` for an invalid `concurrency`, `retries` or `timeoutMs`.
-  An empty `tasks` array gives `[]`.
+Keeping the sleigh's API polite.
+
+- `createTokenBucket({ capacity, refillPerSecond, now })`: a bucket that starts full and gains
+  `refillPerSecond` tokens per second continuously (fractions accumulate), never holding more than
+  `capacity`; both are positive integers and `now()` is an injected clock in ms. It has
+  `tryTake(count = 1)` (takes the tokens and returns `true`, or takes nothing and returns `false`),
+  `available()` (whole tokens) and `waitMs(count = 1)` (the smallest whole number of milliseconds after which
+  `count` tokens exist; 0 if they already do). `count` is an integer from 1 to `capacity`.
+- `retryAfterSeconds(bucket, count = 1)`: `waitMs` in seconds, rounded up (an HTTP `Retry-After`).
+- `planAdmissions(requests, { capacity, refillPerSecond })`: simulates a bucket that starts full at the time of
+  the first arrival. Requests `{ at, cost = 1 }` (`cost` an integer from 1 to `capacity`) are served first come first served (by `at`, ties by array
+  position); each is admitted at the first whole millisecond that is not before its arrival or the previous
+  admission and at which the bucket holds `cost` tokens. Returns the admission instants in the order of
+  `requests`, which is not modified.

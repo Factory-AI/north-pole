@@ -2,6 +2,12 @@
  * Money handling for the village budget. All amounts are integer cents.
  */
 
+function roundDiv(numerator, denominator) {
+  const magnitude = numerator < 0n ? -numerator : numerator;
+  const rounded = (2n * magnitude + denominator) / (2n * denominator);
+  return numerator < 0n ? -rounded : rounded;
+}
+
 /**
  * Splits `totalCents` between parties in proportion to `weights` so that the
  * shares are whole cents and add up to exactly `totalCents`.
@@ -10,7 +16,7 @@
  * cents still unassigned go one each to the parties with the largest
  * fractional remainders; equal remainders go to the lower index first. A
  * party with weight 0 always gets 0. A negative total is the mirror image of
- * the positive one: every share is negated (and is never `-0`).
+ * the positive one: every share is negated (and no share is `-0`).
  *
  * @param {number} totalCents safe integer, may be negative or 0
  * @param {number[]} weights non-empty, non-negative safe integers, at least one positive
@@ -27,19 +33,24 @@ export function allocate(totalCents, weights) {
   if (!weights.every((weight) => Number.isSafeInteger(weight) && weight >= 0)) {
     throw new RangeError('weights must be non-negative safe integers');
   }
-  const weightSum = weights.reduce((sum, weight) => sum + weight, 0);
-  if (weightSum === 0) {
+  const weightSum = weights.reduce((sum, weight) => sum + BigInt(weight), 0n);
+  if (weightSum === 0n) {
     throw new RangeError('at least one weight must be positive');
   }
 
-  const quotas = weights.map((weight) => (totalCents * weight) / weightSum);
-  const shares = quotas.map((quota) => Math.floor(quota));
-  const leftover = totalCents - shares.reduce((sum, share) => sum + share, 0);
-  const byRemainder = quotas
-    .map((quota, index) => ({ index, remainder: quota - Math.floor(quota) }))
-    .sort((a, b) => b.remainder - a.remainder || a.index - b.index);
-  for (const { index } of byRemainder.slice(0, leftover)) shares[index] += 1;
-  return shares;
+  const total = BigInt(Math.abs(totalCents));
+  const parts = weights.map((weight, index) => {
+    const exact = total * BigInt(weight);
+    return { index, share: exact / weightSum, remainder: exact % weightSum };
+  });
+  const leftover = Number(total - parts.reduce((sum, part) => sum + part.share, 0n));
+  const byRemainder = [...parts].sort((a, b) =>
+    a.remainder === b.remainder ? b.index - a.index : a.remainder > b.remainder ? -1 : 1,
+  );
+  for (const part of byRemainder.slice(0, leftover)) part.share += 1n;
+
+  const sign = totalCents < 0 ? -1 : 1;
+  return parts.map((part) => sign * Number(part.share) + 0);
 }
 
 /**
@@ -65,7 +76,43 @@ export function costBill(rawLines, prices) {
     if (!Number.isSafeInteger(cents) || cents < 0 || !Number.isSafeInteger(per) || per < 1) {
       throw new RangeError(`invalid price for "${item}"`);
     }
-    return { item, quantity, totalCents: Math.round((quantity * cents) / per) };
+    return { item, quantity, totalCents: Math.round(quantity * (cents / per)) };
   });
   return { lines, totalCents: lines.reduce((sum, line) => sum + line.totalCents, 0) };
+}
+
+function assertCents(value, what) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${what} must be a non-negative safe integer, got ${value}`);
+  }
+}
+
+/**
+ * Earned-value report for a set of budgeted work items.
+ *
+ * Each item is `{ id, budgetCents, start, finish, percentComplete, actualCents }`
+ * where `start`/`finish` are the planned days (integers, `start <= finish`; a
+ * milestone has `start === finish`) and `percentComplete` is an integer 0..100.
+ *
+ * Per item, planned value is the whole budget once `asOfDay >= finish`, zero
+ * once `asOfDay <= start`, and in between the budget pro rata to the days
+ * elapsed. Earned value is `budget * percentComplete / 100`. Both are rounded
+ * to whole cents per item (halves away from zero) and then summed.
+ *
+ * Indices are rounded to two decimals, halves away from zero, from exact
+ * ratios: `cpi = ev / ac`, `spi = ev / pv`. `eacCents = round(bac * ac / ev)` and
+ * `etcCents = eacCents - acCents`. An index or estimate whose divisor is zero
+ * is `null` (`eacCents`/`etcCents` need both `ev` and `ac` to be positive).
+ *
+ * @param {{ id: string, budgetCents: number, start: number, finish: number, percentComplete: number, actualCents: number }[]} items
+ * @param {number} asOfDay integer
+ * @returns {{
+ *   bacCents: number, pvCents: number, evCents: number, acCents: number,
+ *   cvCents: number, svCents: number, cpi: number | null, spi: number | null,
+ *   eacCents: number | null, etcCents: number | null,
+ * }}
+ * @throws {RangeError} for an invalid `asOfDay` or item field
+ */
+export function earnedValue(items, asOfDay) {
+  throw new Error('earnedValue is not implemented');
 }

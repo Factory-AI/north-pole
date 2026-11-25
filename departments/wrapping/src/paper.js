@@ -9,13 +9,25 @@ export const ROUND_MM = 5;
  * @property {number} span Millimetres of paper that cover the box lengthwise, with the end folds.
  */
 
+/**
+ * @typedef {object} Roll
+ * @property {number} width Millimetres, fixed across the roll.
+ * @property {number} length Millimetres along the roll.
+ */
+
 function assertPositiveInteger(name, value) {
   if (!Number.isInteger(value) || value <= 0) {
     throw new RangeError(`${name} must be a positive integer, got ${value}`);
   }
 }
 
-function roundUp(mm) {
+/**
+ * Rounds up to a multiple of `ROUND_MM`.
+ *
+ * @param {number} mm
+ * @returns {number}
+ */
+export function roundUp5(mm) {
   return mm + (ROUND_MM - (mm % ROUND_MM));
 }
 
@@ -29,19 +41,78 @@ function roundUp(mm) {
 export function sheetSize(box) {
   for (const name of ['length', 'width', 'height']) assertPositiveInteger(name, box[name]);
   return {
-    wrap: roundUp(2 * (box.length + box.height) + OVERLAP_MM),
-    span: roundUp(box.length + box.height),
+    wrap: roundUp5(2 * (box.width + box.height) + OVERLAP_MM),
+    span: roundUp5(box.length + box.height),
   };
 }
 
 /**
- * Number of rolls needed to cut all sheets, using shelf packing.
+ * Turns a sheet so it lies on the roll: the longer side goes across the roll when it fits,
+ * which uses the least roll length, otherwise the shorter side goes across.
+ *
+ * @param {Sheet} sheet
+ * @param {Roll} roll
+ * @returns {{ across: number, along: number, problem: null|'too-wide'|'too-long' }}
+ *   `problem` says why the sheet cannot be cut from this roll in either orientation.
+ * @throws {RangeError} If `wrap` or `span` is not a positive integer.
+ */
+export function orientSheet({ wrap, span }, roll) {
+  assertPositiveInteger('wrap', wrap);
+  assertPositiveInteger('span', span);
+  const long = Math.max(wrap, span);
+  const short = Math.min(wrap, span);
+  const [across, along] = long < roll.width ? [long, short] : [short, long];
+  let problem = null;
+  if (across > roll.width) problem = 'too-wide';
+  else if (along > roll.length) problem = 'too-long';
+  return { across, along, problem };
+}
+
+/**
+ * Lists the sheets that cannot be cut from the roll.
  *
  * @param {Sheet[]} sheets
- * @param {{ width: number, length: number }} roll Millimetres.
+ * @param {Roll} roll
+ * @returns {{ index: number, reason: 'too-wide'|'too-long' }[]} In input order.
+ */
+export function checkSheets(sheets, roll) {
+  const problems = [];
+  sheets.forEach((sheet, index) => {
+    const { problem } = orientSheet(sheet, roll);
+    if (problem) problems.push({ index, reason: problem });
+  });
+  return problems;
+}
+
+/**
+ * @typedef {object} RollPlan
+ * @property {{
+ *   used: number,
+ *   shelves: { y: number, height: number, items: { index: number, x: number, across: number, along: number }[] }[],
+ * }[]} rolls Roll by roll; `used` is the length in mm already cut from the roll.
+ * @property {number} wasteMm2 Paper area of all rolls minus the area of all sheets.
+ */
+
+/**
+ * Lays out all sheets on as few rolls as the shelf heuristic manages.
+ *
+ * @param {Sheet[]} sheets
+ * @param {Roll} roll
+ * @returns {RollPlan}
+ * @throws {RangeError} If the roll is invalid or a sheet cannot be cut from it.
+ */
+export function planRolls(sheets, roll) {
+  throw new Error('not implemented');
+}
+
+/**
+ * Number of rolls needed to cut all sheets.
+ *
+ * @param {Sheet[]} sheets
+ * @param {Roll} roll
  * @returns {number} 0 when there are no sheets.
- * @throws {RangeError} If the roll is invalid or a sheet cannot be cut from a roll.
+ * @throws {RangeError} If the roll is invalid or a sheet cannot be cut from it.
  */
 export function rollsNeeded(sheets, roll) {
-  throw new Error('not implemented');
+  return planRolls(sheets, roll).rolls.length;
 }

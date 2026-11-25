@@ -1,274 +1,172 @@
 # Wrapping department
 
-The Wrapping department turns an order manifest (a CSV file) into wrapped gifts: it picks a
-box for every gift, cuts wrapping paper from rolls, cuts ribbon from spools and totals the order.
-Everything lives in `src/`; the tests in `test/` are the checks the department is judged by.
+The Wrapping department turns an order manifest (a CSV file) into wrapped gifts: it picks a box for every
+gift, cuts wrapping paper from rolls, cuts ribbon from spools, writes gift tags and totals the order.
+Everything lives in `src/`; the tests in `test/` (with fixtures in `test/fixtures/`) are the checks the
+department is judged by. Run them from the repository root with `npm run test:wrapping`. The department is
+done when every test passes.
 
 | Module | What it does |
 | --- | --- |
-| `src/manifest.js` | `parseManifest`: reads the manifest CSV into gift items and row errors |
-| `src/packer.js` | `isHeavy`, `fitsInBox`, `packGifts`: chooses a box for every gift |
-| `src/paper.js` | `sheetSize`, `rollsNeeded`: paper sheet per box, rolls needed for all sheets |
-| `src/ribbon.js` | `ribbonLength`, `spoolsNeeded`: ribbon per box, spools needed for all pieces |
-| `src/pipeline.js` | `dedupeById`, `wrapOrder`: combines everything for a whole order |
+| `src/manifest.js` | `parseManifest`, `serializeManifest`: manifest CSV to gift items and row errors, and back |
+| `src/packer.js` | `isHeavy`, `fitsInBox`, `boxVolume`, `paddedVolume`, `compareBoxes`, `packGifts`: one box per gift |
+| `src/splitter.js` | `canHold`, `splitOrder`: shares several gifts of one recipient over as few boxes as possible |
+| `src/paper.js` | `roundUp5`, `sheetSize`, `orientSheet`, `checkSheets`, `planRolls`, `rollsNeeded`: paper per box and cutting plan |
+| `src/ribbon.js` | `ribbonLength`, `spoolsNeeded`, `planOrderSpools`: ribbon per box and spool plans |
+| `src/labels.js` | `displayWidth`, `fitPrefix`, `truncate`, `padEndWidth`, `padStartWidth`, `wrapText`, `formatTag`: text layout |
+| `src/pipeline.js` | `dedupeById`, `wrapOrder`, `formatReport`: the whole order and its report |
 
-Run the tests for this department from the repository root with `npm run test:wrapping`.
-The department is done when every test passes.
+## Conventions
 
-## Units and rounding (read this first)
-
-- Every length is an **integer number of millimetres (mm)**. Every weight is an **integer number of grams (g)**.
-  Areas are never computed. No function in this department produces a fractional number.
-- The only rounding is **rounding up to a multiple of 5 mm** for paper sheet dimensions (see `sheetSize`).
-  "Round up" means towards larger values, but a value that already is a multiple of 5 stays unchanged
-  (620 stays 620, 621 becomes 625). Nothing else is ever rounded.
-- Ribbon lengths, box dimensions and totals are exact integer sums and products.
-- Comparisons of fits and capacities are **inclusive**: something exactly as large as the space available fits.
-- A "positive integer" is a number for which `Number.isInteger(x) && x > 0` holds. Strings, `NaN`,
-  `Infinity`, `0`, negatives and fractions are not positive integers.
-- Functions never mutate their arguments and never use the clock, randomness or the time zone.
+- Lengths are integer millimetres, weights integer grams, and nothing in this department returns a fractional
+  number. The only rounding is rounding **up** to a multiple of 5 mm for paper sheets.
+- Fit and capacity comparisons are inclusive: something exactly as large as the space available fits.
+- A "positive integer" is a number with `Number.isInteger(x) && x > 0`. Functions that validate their numbers
+  throw `RangeError`.
+- Functions never modify their arguments and never depend on the clock, randomness or the time zone.
+- Ties are always broken in input order unless stated otherwise. Names are compared in plain character-code
+  order (`'Zeta'` before `'alpha'`), never with locale rules.
 
 ## `src/manifest.js`
 
-### `parseManifest(text)`
-
 ```js
-parseManifest(text: string) -> { items: ManifestItem[], errors: ManifestError[] }
+parseManifest(text) -> { items: ManifestItem[], errors: ManifestError[] }
+serializeManifest(items) -> string
 ```
 
-Parses CSV text with a header row. It **never throws** for bad content: a bad row becomes an entry in
-`errors` and the other rows are still parsed. Items and errors are both in file order.
+`parseManifest` reads standard CSV (RFC 4180 style: quoting, `""` escapes, line breaks inside quotes, CRLF,
+optional BOM and final newline) with a header row. It never throws for bad content: a bad row becomes an
+error and the other rows are still returned, items and errors in file order. Unquoted fields are trimmed,
+quoted fields are kept exactly as written. Blank lines are skipped.
 
-**CSV syntax**
-
-- A single leading BOM (`U+FEFF`) is ignored.
-- Fields are separated by `,`. Records end with `\n` or `\r\n`. The last record does not need a line terminator.
-- A field is quoted only if its **first character** is `"`. In a quoted field, commas, `\r` and `\n` are
-  ordinary characters (kept exactly as written, `\r\n` stays `\r\n`) and `""` stands for one `"`.
-  The field ends at the closing quote. A `"` anywhere else in a field is an ordinary character.
-- **Unquoted** fields are trimmed (leading and trailing whitespace removed). **Quoted** fields are kept
-  exactly as written, including spaces.
-- A blank line is a record that consists of a single unquoted field that is empty after trimming
-  (so a line with only spaces is blank too). Blank lines are skipped everywhere, before and after the header.
-- If a quoted field is never closed, the rest of the text up to the end belongs to that field and the
-  record is reported with the error `unterminated-quote` (see below).
-
-**Header**
-
-- The first non-blank record is the header. Column names are trimmed and compared case-insensitively
-  (`Weight_G` equals `weight_g`). Columns can be in any order and unknown columns are ignored.
-  If a name appears twice, the first one is used.
-- Required columns: `id`, `recipient`, `length_mm`, `width_mm`, `height_mm`, `weight_g`.
-  Optional columns: `fragile`, `note`.
-- For every required column that is missing there is one `missing-column` error on the header's line,
-  in the order listed above, and `items` is empty (no rows are parsed). If the header itself has an
-  unterminated quote, the result is one `unterminated-quote` error on the header line and no items.
-
-**Rows.** A row is checked in this order and only the **first** failing check produces an error
-(the row is then dropped):
-
-1. The record is unterminated: `unterminated-quote` (column `null`).
-2. The number of fields differs from the number of header columns: `field-count` (column `null`).
-3. `id` is empty (after trimming): `required`, column `id`. Then `recipient` the same way.
-4. `length_mm`, `width_mm`, `height_mm`, `weight_g`, in this order, must be a **positive integer
-   written with digits only** (leading zeros allowed: `007` is 7; at most `Number.MAX_SAFE_INTEGER`).
-   Anything else is `invalid-number` with that column: `12abc`, `1.5`, `-3`, `+4`, `1e3`, `0`, empty.
-5. `fragile` (case-insensitive) must be one of `true`, `yes`, `y`, `1` (fragile) or `false`, `no`, `n`, `0`
-   or empty (not fragile). A missing `fragile` column means not fragile. Any other value is
-   `invalid-boolean`, column `fragile`.
-
-**Result shapes**
+The header names are matched case-insensitively in any order; unknown columns are ignored. Required columns:
+`id`, `recipient`, `length_mm`, `width_mm`, `height_mm`, `weight_g`; optional: `fragile`, `note`. Sizes and
+weight are positive integers written with digits only. `fragile` accepts `true`/`yes`/`y`/`1` and
+`false`/`no`/`n`/`0`/empty in any letter case; a missing column or an empty cell means not fragile.
 
 ```js
-// ManifestItem
-{ id, recipient, length, width, height, weight, fragile, note, line }
-// length/width/height in mm, weight in g, fragile boolean, note string ('' if absent), line = 1-based line of the row
-
-// ManifestError
-{ line, code, column, message }
+// ManifestItem  { id, recipient, length, width, height, weight, fragile, note, line }
+// ManifestError { line, code, column, message }  (message is free text and never tested)
 // code: 'missing-column' | 'unterminated-quote' | 'field-count' | 'required' | 'invalid-number'
-//       | 'invalid-boolean' | 'duplicate-id' (the last one is produced by pipeline.js)
-// column: the column name, or null; message: free text for humans (not tested)
+//       | 'invalid-boolean' | 'duplicate-id' (the last one comes from pipeline.js)
 ```
 
-**Line numbers** are **physical lines**: line 1 is the first line of the text (after the BOM), and every
-`\n` (including `\n` inside quoted fields and on blank lines) starts a new line. `line` is the line on
-which the record **starts**.
+`line` is the 1-based **physical** line on which the record starts. A row yields at most one error, the first
+failing check of: unterminated quote, field count (`column: null`), empty `id`, empty `recipient`, `length_mm`,
+`width_mm`, `height_mm`, `weight_g` (in this order), `fragile`. A header without all required columns gives
+one `missing-column` error per missing column (required-column order, header line) and no items.
 
-Empty text, text with only blank lines, and a manifest with only a header all give `{ items: [], errors: [] }`.
+`serializeManifest` is the inverse: header `id,recipient,length_mm,width_mm,height_mm,weight_g,fragile,note`,
+every record ends with `\n`, `fragile` is `true` or `false`, and `parseManifest` reads the output back to the
+same items.
 
 ## `src/packer.js`
 
-Constants: `PADDING_MM = 20`, `HEAVY_WEIGHT_G = 5000`.
+Constants `PADDING_MM = 20` (on every side of a fragile gift) and `HEAVY_WEIGHT_G = 5000`.
+A gift is `{ id, length, width, height, weight, fragile? }`; a box type is `{ name, length, width, height, reinforced? }`.
 
-A **gift** is `{ id, length, width, height, weight, fragile? }` (manifest items qualify).
-A **box type** is `{ name, length, width, height, reinforced? }`; names are unique.
+- `isHeavy(gift)`: heavier than `HEAVY_WEIGHT_G`.
+- `fitsInBox(gift, box)`: fits by size in any orientation, fragile gifts including their padding. Weight is ignored.
+- `boxVolume(box)` and `paddedVolume(gift)` in mm^3 (a fragile gift is `2 * PADDING_MM` bigger in each dimension).
+- `compareBoxes(a, b)`: sort order from smallest volume to largest, equal volumes by `name`.
+- `packGifts(gifts, boxTypes) -> { packed: { id, box, padding }[], unpackable: { id, reason }[] }`: every gift gets
+  the smallest box type that fits it (heavy gifts only reinforced ones). `reason` is `'too-large'` when no box
+  fits by size and `'needs-reinforced'` when only plain boxes fit a heavy gift. `padding` is `PADDING_MM` for
+  fragile gifts, else 0; `box` is a copy. Both lists follow the order of `gifts`.
 
-### `isHeavy(gift)`
+## `src/splitter.js`
 
-`true` when `gift.weight > 5000` (exactly 5000 is not heavy).
+`FILL_PERCENT = 75`: a box may only be filled this far, counting `paddedVolume`s.
 
-### `fitsInBox(gift, box)`
-
-Whether the gift fits inside the box **by size**, in any of the 6 orientations (any dimension of the
-gift can be lined up with any dimension of the box). A fragile gift needs `PADDING_MM` of room on
-**every side**, so each of its three dimensions counts as 40 mm bigger. Weight and `reinforced` are
-ignored by this function. Returns a boolean.
-
-### `packGifts(gifts, boxTypes)`
-
-```js
-packGifts(gifts, boxTypes) -> {
-  packed:     { id, box, padding }[],
-  unpackable: { id, reason }[],
-}
-```
-
-Every gift gets its own box:
-
-1. Candidate boxes are the box types for which `fitsInBox` is true. None: reason `'too-large'`.
-2. If the gift is heavy, only `reinforced` boxes remain candidates. None left: reason `'needs-reinforced'`.
-   (A heavy gift that fits no box by size at all is `'too-large'`.)
-3. The chosen box is the candidate with the **smallest volume** (`length * width * height`). Volume ties are
-   broken by `name` in plain character-code order (`'Zeta'` comes before `'alpha'`, no locale rules).
-4. `padding` in the result is `PADDING_MM` (20) for a fragile gift and `0` otherwise.
-   `box` is a **copy** of the chosen box type object (changing it never changes the input).
-
-Both result lists follow the order of `gifts`. The `gifts` and `boxTypes` arrays and their objects must
-not be modified (no in-place sorting).
+- `canHold(gifts, box)`: every gift fits by size, the padded volumes add up to at most `FILL_PERCENT` percent of
+  the box volume, and the box is reinforced if any gift is heavy or the total weight exceeds `HEAVY_WEIGHT_G`.
+- `splitOrder(gifts, boxTypes) -> { boxes: { box, gifts: string[] }[], unpackable: { id, reason }[] }` shares the gifts of
+  one recipient over boxes with first-fit decreasing. Gifts that no box type can hold alone are `unpackable`
+  (reasons as in `packGifts`: `'needs-reinforced'` if a reinforced version of some box type would hold the gift,
+  else `'too-large'`; input order). The others are sorted by `paddedVolume`, largest first, and each goes into
+  the first existing group that some box type can hold together with it (`canHold`), otherwise it starts a new
+  group. Finally every group gets the smallest box type (`compareBoxes`) that holds all its gifts. `boxes` are
+  in group creation order, `gifts` are ids in placement order, `box` is a copy.
 
 ## `src/paper.js`
 
-Constants: `OVERLAP_MM = 20`, `ROUND_MM = 5`.
+Constants `OVERLAP_MM = 20`, `ROUND_MM = 5`. A sheet is `{ wrap, span }`, a roll `{ width, length }`.
 
-A **sheet** is `{ wrap, span }` in mm: `wrap` is the paper that goes around the box, `span` the paper
-that covers the box lengthwise including the end folds.
-
-### `sheetSize(box)`
-
-`box` is `{ length, width, height }` in mm.
-
-```text
-wrap = roundUp5(2 * (width + height) + OVERLAP_MM)
-span = roundUp5(length + height)
-```
-
-`roundUp5` rounds up to the next multiple of 5 mm, leaving multiples of 5 unchanged. Example: a
-300 x 200 x 100 box gives `{ wrap: 620, span: 400 }`; 300 x 202 x 101 gives wrap 626 -> 630 and
-span 401 -> 405. Throws `RangeError` if `length`, `width` or `height` is not a positive integer.
-
-### `rollsNeeded(sheets, roll)`
-
-```js
-rollsNeeded(sheets: Sheet[], roll: { width, length }) -> number
-```
-
-How many rolls of paper are needed to cut all sheets. The roll is `roll.width` mm wide (fixed) and
-`roll.length` mm long. Sheets are cut from the roll in "shelves" (strips across the roll width).
-
-1. **Orient each sheet.** The side that runs **across** the roll must be at most `roll.width`; the other
-   side runs **along** the roll. If the sheet's longer side fits across (`<= roll.width`), the longer side
-   goes across and the shorter side along (this uses the least roll length). Otherwise the shorter side
-   goes across and the longer side along. If even the shorter side is wider than the roll, or the `along`
-   side is longer than `roll.length`, throw `RangeError`.
-2. **Sort** the oriented sheets by `along`, largest first; equal `along` keeps input order.
-3. **Place** the sheets in that order. A sheet goes into the **first shelf** (in the order the shelves
-   were created) whose used width plus the sheet's `across` is `<= roll.width`. If no shelf has room, a new
-   shelf is opened at the end of the current roll: it needs `along` mm of roll, and if the current roll has
-   less than that left (`used + along > roll.length`) a **new roll** is started first. The first shelf
-   always starts the first roll. A shelf is as tall as the first (tallest) sheet placed in it.
-4. The result is the number of rolls started: `0` for no sheets.
-
-Boundaries are inclusive: a shelf that is exactly `roll.width` wide is full but valid, and a roll that is
-exactly `roll.length` long is used up completely but valid.
-Throws `RangeError` if `roll.width` or `roll.length` is not a positive integer or a sheet's `wrap` or
-`span` is not a positive integer. Example: roll 900 x 900 and 12 sheets `{ wrap: 450, span: 300 }`
--> 2 sheets per shelf, 3 shelves per roll -> 2 rolls; 13 sheets -> 3 rolls.
+- `roundUp5(mm)`.
+- `sheetSize(box) -> Sheet`: `wrap = roundUp5(2 * (width + height) + OVERLAP_MM)`, `span = roundUp5(length + height)`.
+  `RangeError` if a dimension is not a positive integer.
+- `orientSheet(sheet, roll) -> { across, along, problem }`: the side that runs across the roll must fit the roll
+  width; the longer side goes across when it fits (this saves roll length), otherwise the shorter one.
+  `problem` is `null`, or `'too-wide'` (even the shorter side is wider than the roll) or `'too-long'` (the
+  `along` side is longer than the roll), checked in that order.
+- `checkSheets(sheets, roll) -> { index, reason }[]`: the sheets that cannot be cut, in input order.
+- `planRolls(sheets, roll) -> { rolls: { used, shelves: { y, height, items: { index, x, across, along }[] }[] }[], wasteMm2 }`
+  lays all sheets out with the shelf heuristic and throws `RangeError` for an invalid roll or a sheet that cannot be cut:
+  1. orient every sheet (`orientSheet`) and sort by `along`, largest first (ties: input order);
+  2. place each sheet on the first shelf, in creation order and across all rolls, with `used + across <= roll.width`;
+  3. otherwise open a new shelf `along` tall at the end of the **last** roll, or on a new roll if
+     `used + along > roll.length`; a shelf's height is the `along` of its first sheet;
+  4. `x` is the used width of the shelf before the sheet, `y` the roll length used before the shelf, `used` the
+     roll length cut so far, and `wasteMm2` the area of all rolls minus the area of all sheets.
+- `rollsNeeded(sheets, roll)`: the number of rolls of `planRolls` (0 for no sheets).
 
 ## `src/ribbon.js`
 
-Constant: `BOW_MM = 250`.
+Constant `BOW_MM = 250`.
 
-### `ribbonLength(box, options?)`
+- `ribbonLength(box, { bow = true }) = 2 * length + 2 * width + 4 * height (+ BOW_MM)`; `RangeError` for bad dimensions.
+- `spoolsNeeded(lengths, spool) -> { count, spools: { pieces: number[], remaining: number }[] }` cuts pieces from
+  spools of `spool.length` with first-fit decreasing (longest piece first). Every piece, including the last one
+  on a spool, uses its length plus `spool.cutWaste`. `pieces` are input indices in cutting order. `RangeError` for
+  invalid numbers or a piece that cannot be cut from an empty spool.
+- `planOrderSpools(orders, spool) -> { count, spools: { remaining, cuts: { order, piece }[] }[] }` with orders
+  `{ id, pieces: number[] }`. An order stays on one spool whenever its total (piece lengths plus cut waste per piece) fits
+  on a spool. Whole orders are placed first, largest total first (ties: input order), each on the first spool with
+  room. Orders that exceed a spool are split afterwards, in input order: their pieces go longest first (ties: lower
+  index) onto the first spool with room, including spools opened for other orders. Orders without pieces are ignored.
+  `cuts` list the order id and the piece index within the order in cutting order.
 
-Cross-wrap ribbon for a box `{ length, width, height }` (mm): one band around length and height, one
-around width and height, plus the bow.
+## `src/labels.js`
 
-```text
-2 * length + 2 * width + 4 * height + (bow ? 250 : 0)
-```
+Text layout in terminal columns, for gift tags and reports.
 
-`options.bow` defaults to `true`; `{ bow: false }` leaves out the 250 mm. Example: 300 x 200 x 100 gives 1650
-(1400 without bow). Throws `RangeError` if a dimension is not a positive integer.
-
-### `spoolsNeeded(lengths, spool)`
-
-```js
-spoolsNeeded(lengths: number[], spool: { length, cutWaste }) -> { count, spools: { pieces: number[], remaining: number }[] }
-```
-
-Cuts ribbon pieces (`lengths`, mm) from spools of `spool.length` mm using **first-fit decreasing**.
-**Every piece, including the last one on a spool, uses up its own length plus `spool.cutWaste` mm.**
-
-1. Process the pieces from longest to shortest; equal lengths keep input order.
-2. Put each piece on the first spool (in creation order) whose `remaining` is at least `length + cutWaste`.
-   If there is none, start a new spool with `remaining = spool.length`.
-3. `pieces` holds **indices into the input array** in the order the pieces were cut; `remaining` is what is left
-   of the spool in mm (never negative). `count` is the number of spools (`0` for no pieces).
-
-Example: spool 1000, cutWaste 10, lengths `[400, 300, 500, 200]` gives
-`{ count: 2, spools: [{ pieces: [2, 0], remaining: 80 }, { pieces: [1, 3], remaining: 480 }] }`.
-A piece with `length + cutWaste > spool.length` can never be cut: `RangeError`. Also `RangeError` when a piece
-is not a positive integer, `spool.length` is not a positive integer or `spool.cutWaste` is not a
-non-negative integer. The `lengths` array is not modified.
+- `displayWidth(text)`: the number of terminal columns. East Asian wide and fullwidth characters and emoji
+  (including sequences with variation selectors, joiners, modifiers and flags) take 2 columns, combining marks,
+  zero-width and control characters take 0, everything else 1.
+- `fitPrefix(text, columns)`: the longest prefix that is at most `columns` wide and ends between characters (an emoji sequence counts as one).
+- `truncate(text, width)`: text that fits is unchanged, otherwise a prefix followed by `"…"` (U+2026, one column), at
+  most `width` wide. `RangeError` for a width below 1.
+- `padEndWidth(text, width)`, `padStartWidth(text, width)`: pad with spaces to `width` columns.
+- `wrapText(text, width, { balanced = false }) -> string[]`, `width >= 2` (`RangeError` otherwise). Paragraphs are
+  separated by `\n` (an empty one gives an empty line); inside a paragraph runs of spaces and tabs are single
+  spaces. Lines are filled greedily and are at most `width` columns wide. A word wider than `width` is cut into
+  chunks that end between characters, each on its own line, and the next word starts a new line. With `balanced`,
+  each run of words between such long words is laid out to minimise the sum of the squared unused columns of all
+  lines that are followed by another line of the paragraph; among equal layouts, the one with more words on the
+  earlier lines wins.
+- `formatTag({ recipient, id, note }, { width = 30, noteLines = 3 }) -> string[]` (`width >= 12`, `noteLines >= 0`,
+  `RangeError` otherwise): lines of exactly `width` columns: a `+---+` border, `To: <recipient>`, an empty line,
+  `noteLines` lines of the wrapped note (missing ones empty), `#<id>` right-aligned, a border. Text lines start
+  with `| ` and end with ` |`. Recipient and id lines are truncated when too wide. If the note needs more than
+  `noteLines` lines, the last kept line is replaced by the truncated text of itself and all following lines joined
+  with single spaces.
 
 ## `src/pipeline.js`
 
-### `dedupeById(items)`
-
-```js
-dedupeById(items: ManifestItem[]) -> { unique: ManifestItem[], errors: ManifestError[] }
-```
-
-Keeps the **first** item of every `id` (same objects, original order). Every later item with an id
-that was already seen becomes an error `{ line: item.line, code: 'duplicate-id', column: 'id', message }`.
-Ids are compared exactly: `'A'` and `'a'` are different ids. The input is not modified.
-
-### `wrapOrder(manifestText, config)`
-
-```js
-wrapOrder(manifestText: string, config: {
-  boxTypes: BoxType[],
-  roll: { width, length },
-  spool: { length, cutWaste },
-  bow?: boolean,          // default true
-}) -> {
-  gifts:    { id, recipient, box, sheet, ribbon }[],
-  rejected: { id, reason }[],
-  errors:   ManifestError[],
-  totals:   { gifts, rolls, spools, ribbonMm },
-}
-```
-
-1. `parseManifest(manifestText)`, then `dedupeById` on the items.
-2. `packGifts(unique, config.boxTypes)`.
-3. For every packed gift, in manifest order: `box` is the box type's **name**; `sheet` is `sheetSize(boxType)`
-   and `ribbon` is `ribbonLength(boxType, { bow })` where `bow` is `config.bow !== false`.
-   Paper and ribbon are sized from the **box**, never from the gift's own dimensions.
-   `recipient` comes from the manifest item.
-4. `rejected` is `packGifts`' `unpackable` list (`{ id, reason }`, manifest order).
-5. `errors` are the manifest errors and the duplicate-id errors together, **sorted by `line`** ascending.
-6. `totals.gifts` is the number of entries in `gifts`; `totals.rolls` is
-   `rollsNeeded(all sheets, config.roll)`; `totals.spools` is `spoolsNeeded(all ribbons, config.spool).count`;
-   `totals.ribbonMm` is the sum of all `ribbon` values (mm).
-
-A manifest without usable rows gives `{ gifts: [], rejected: [], errors: [], totals: { gifts: 0, rolls: 0, spools: 0, ribbonMm: 0 } }`
-(with a valid `config`). `RangeError`s from `rollsNeeded` or `spoolsNeeded` (for example a sheet that does not fit the roll)
-are not caught and propagate to the caller.
-
-Worked example (boxes `small` 250 x 150 x 100 and `large` 400 x 300 x 200, reinforced; roll 1000 x 1200;
-spool 3900 with cutWaste 25): a 200 x 100 x 50 gift goes into `small`, sheet `{ wrap: 520, span: 350 }`,
-ribbon 1450; a fragile 300 x 200 x 100 gift weighing 6000 g needs 340 x 240 x 140 with padding and a
-reinforced box, so it goes into `large`, sheet `{ wrap: 1020, span: 600 }`, ribbon 2450. That is 2 rolls
-(the big sheet takes 1020 mm of the first roll, the small one does not fit in the remaining 180 mm),
-2 spools (2475 + 1475 = 3950 mm of ribbon plus waste does not fit one 3900 mm spool) and 3900 mm of ribbon in total.
+- `dedupeById(items) -> { unique, errors }`: keeps the first item of every id (compared exactly) and reports later
+  ones as `duplicate-id` errors with `column: 'id'` on their `line`.
+- `wrapOrder(manifestText, config) -> WrapResult` with
+  `config = { boxTypes, roll, spool, bow? }` (`bow` defaults to true) and
+  `WrapResult = { gifts: { id, recipient, box, sheet, ribbon }[], rejected: { id, reason }[], errors, totals: { gifts, rolls, spools, ribbonMm } }`.
+  Parse, dedupe, `packGifts`; `gifts` are the packed gifts in manifest order, with the box **name**, and the sheet and
+  ribbon sized from the box (never from the gift). `rejected` is the `unpackable` list. `errors` are the manifest and
+  duplicate errors sorted by `line`. `totals.rolls` and `totals.spools` come from `rollsNeeded` and `spoolsNeeded`
+  over all sheets and ribbons; `RangeError`s from those propagate.
+- `formatReport(result) -> string` renders a `WrapResult` as lines joined by `\n` (no trailing newline):
+  1. `Gifts: <n>  Rolls: <n>  Spools: <n>  Ribbon: <mm> mm`
+  2. if there are gifts: an empty line and a table with the columns `ID`, `RECIPIENT`, `BOX`, `SHEET` (`<wrap>x<span>`) and
+     `RIBBON`, header first. Every column is as wide, in display columns, as its widest cell; cells are left-aligned
+     except `RIBBON`, which is right-aligned; columns are separated by two spaces.
+  3. if there are rejected gifts: an empty line, `Rejected:` and one line `  <id>: <reason>` each.
+  4. if there are errors: an empty line, `Errors:` and one line `  line <line>: <code>` each, followed by
+     ` (<column>)` when the error has a column.

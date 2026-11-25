@@ -11,15 +11,14 @@ import { topoSort } from './graph.js';
 const byItem = (a, b) => (a.item < b.item ? -1 : a.item > b.item ? 1 : 0);
 const compareNames = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-function assertPositiveInteger(value, what) {
-  if (!Number.isInteger(value) || value < 1) {
-    throw new RangeError(`${what} must be a positive integer, got ${value}`);
-  }
+function ceilDiv(numerator, denominator) {
+  return Math.floor(numerator / denominator) + 1;
 }
 
-function roundToBatches(recipes, item, quantity) {
-  const makes = Object.hasOwn(recipes, item) ? (recipes[item].makes ?? 1) : 1;
-  return Math.ceil(quantity / makes) * makes;
+function assertPositiveInteger(value, what) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new RangeError(`${what} must be a positive integer, got ${value}`);
+  }
 }
 
 function ingredientsOf(recipes, item) {
@@ -42,10 +41,9 @@ function reachableItems(recipes, orders) {
  * Works out how much of everything the workshops must make and buy to fill
  * the orders.
  *
- * Demand for each item is totalled across the whole recipe tree first, and
- * only then rounded up to whole batches, once per item. Ingredients are
- * consumed per whole batch, so a surplus never reduces what other items need.
- * Neither argument is modified.
+ * The demand for an item is its total over the whole recipe tree; it is made in
+ * `ceil(demand / makes)` batches. Ingredients are consumed per whole batch and
+ * a surplus is reported but not reused. Neither argument is modified.
  *
  * @param {Record<string, { makes?: number, needs?: Record<string, number> }>} recipes
  * @param {Record<string, number>} orders item name to positive integer quantity
@@ -53,7 +51,7 @@ function reachableItems(recipes, orders) {
  *   items: { item: string, demand: number, batches: number, produced: number, surplus: number }[],
  *   raw: { item: string, quantity: number }[],
  * }} `items` are the crafted items and `raw` the raw materials, both sorted by
- *   item name in plain code-unit order (not locale order)
+ *   item name in code-unit order
  * @throws {RangeError} for a non-positive-integer order, `makes` or ingredient quantity
  * @throws {GraphError} CYCLE when reachable recipes depend on each other
  */
@@ -61,7 +59,7 @@ export function explode(recipes, orders) {
   const demand = new Map();
   for (const [item, quantity] of Object.entries(orders)) {
     assertPositiveInteger(quantity, `order for "${item}"`);
-    demand.set(item, roundToBatches(recipes, item, quantity));
+    demand.set(item, quantity);
   }
 
   const nodes = reachableItems(recipes, orders);
@@ -83,12 +81,45 @@ export function explode(recipes, orders) {
       continue;
     }
     const makes = recipes[item].makes ?? 1;
-    const batches = Math.ceil(needed / makes);
+    const batches = ceilDiv(needed, makes);
     items.push({ item, demand: needed, batches, produced: batches * makes, surplus: batches * makes - needed });
     for (const [need, quantity] of Object.entries(recipes[item].needs ?? {})) {
-      demand.set(need, (demand.get(need) ?? 0) + roundToBatches(recipes, need, quantity * batches));
+      demand.set(need, (demand.get(need) ?? 0) + quantity * batches);
     }
   }
 
   return { items: items.sort(byItem), raw: raw.sort(byItem) };
+}
+
+/**
+ * Turns a raw-material bill into a shopping list, using what is already in
+ * the warehouse and buying in whole packs.
+ *
+ * Per line: `fromStock = min(quantity, stock)`, `toBuy = quantity - fromStock`,
+ * `packs = ceil(toBuy / packSize)`, `ordered = packs * packSize` and
+ * `leftover = ordered - toBuy`. Items without a pack size are bought singly
+ * (pack size 1); items missing from `stock` have none in stock.
+ *
+ * @param {{ item: string, quantity: number }[]} raw for example `explode(...).raw`
+ * @param {Record<string, number>} stock non-negative integers
+ * @param {Record<string, number>} [packs] item name to positive integer pack size
+ * @returns {{ item: string, needed: number, fromStock: number, toBuy: number, packs: number, ordered: number, leftover: number }[]}
+ *   one line per input line, same order
+ * @throws {RangeError} for a stock quantity that is not a non-negative integer or a pack size that is not a positive integer
+ */
+export function buyList(raw, stock, packs = {}) {
+  for (const [item, quantity] of Object.entries(stock)) {
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      throw new RangeError(`stock of "${item}" must be a non-negative integer, got ${quantity}`);
+    }
+  }
+  for (const [item, size] of Object.entries(packs)) assertPositiveInteger(size, `pack size of "${item}"`);
+
+  return raw.map(({ item, quantity: needed }) => {
+    const fromStock = Math.min(needed, Object.hasOwn(stock, item) ? stock[item] : 0);
+    const toBuy = needed - fromStock;
+    const size = Object.hasOwn(packs, item) ? packs[item] : 1;
+    const count = ceilDiv(toBuy, size);
+    return { item, needed, fromStock, toBuy, packs: count, ordered: count * size, leftover: count * size - toBuy };
+  });
 }
