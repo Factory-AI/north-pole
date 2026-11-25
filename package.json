@@ -12,6 +12,7 @@
     "test:wrapping": "node scripts/run-department.mjs wrapping",
     "test:night-shift": "node scripts/run-department.mjs night-shift",
     "test:village": "node scripts/run-department.mjs village",
-    "test:naughty-list": "node scripts/run-department.mjs naughty-list"
+    "test:naughty-list": "node scripts/run-department.mjs naughty-list",
+    "test:submit": "node --test scripts/submit.test.mjs"
   }
 }

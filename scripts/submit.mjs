@@ -76,6 +76,29 @@ function table(needs, lit) {
   return ['| Department | This push | On the board |', '| --- | --- | --- |', ...rows];
 }
 
+/**
+ * The message for a 403 from the score service when the finale window is closed. The service
+ * answers `{ "error": "not_open", "opens_at": ISO }` before the start and `{ "error": "closed", "closed_at": ISO }` after the end.
+ * @param {{ error?: string, opens_at?: string, closed_at?: string } | undefined} json
+ * @returns {string[] | null} summary lines, or null when the response is not about the window
+ */
+export function windowMessage(json) {
+  const when = (iso) => {
+    const date = new Date(iso ?? '');
+    if (Number.isNaN(date.getTime())) return null;
+    return `${date.toLocaleString('en-US', { timeZone: 'America/Los_Angeles', dateStyle: 'medium', timeStyle: 'short' })} Pacific time`;
+  };
+  if (json?.error === 'not_open') {
+    const opens = when(json.opens_at);
+    return ["### The finale isn't open yet", '', `Your push was not scored${opens ? `. The finale opens ${opens}` : ''}. Nothing is wrong with your repo: push again once it is open.`];
+  }
+  if (json?.error === 'closed') {
+    const closed = when(json.closed_at);
+    return ['### The finale has ended', '', `Your push was not scored${closed ? `. The finale closed ${closed}` : ''}.`];
+  }
+  return null;
+}
+
 async function post(url, body) {
   let last = 'no attempt made';
   let rateLimited = false;
@@ -102,7 +125,7 @@ async function post(url, body) {
         if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
         continue;
       }
-      return { ok: false, status: response.status };
+      return { ok: false, status: response.status, json: response.status === 403 ? await response.json().catch(() => ({})) : undefined };
     } catch (error) {
       last = error instanceof Error ? error.name : 'network error';
       if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
@@ -159,6 +182,11 @@ async function main() {
   if (outcome.ok) {
     const lit = Array.isArray(outcome.json.lit) ? outcome.json.lit : [];
     summarize([`### Score sent: ${lit.length}/${DEPARTMENTS.length} departments lit`, '', ...table(needs, lit)]);
+    return;
+  }
+  const closedLines = outcome.status === 403 ? windowMessage(outcome.json) : null;
+  if (closedLines) {
+    summarize([...closedLines, '', ...table(needs, null)]);
     return;
   }
   const reasons = {
