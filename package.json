@@ -1,0 +1,17 @@
+{
+  "name": "north-pole",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Santa's Factory: four broken departments, one night to save Christmas.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node scripts/check.mjs",
+    "test:wrapping": "node scripts/run-department.mjs wrapping",
+    "test:night-shift": "node scripts/run-department.mjs night-shift",
+    "test:village": "node scripts/run-department.mjs village",
+    "test:naughty-list": "node scripts/run-department.mjs naughty-list"
+  }
+}

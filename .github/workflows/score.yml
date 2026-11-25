@@ -1,0 +1,74 @@
+name: Santa's Factory
+
+# Every push runs each department's tests, then reports the results to the Guildmas board.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wrapping:
+    name: Wrapping
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/run-department.mjs wrapping
+
+  night_shift:
+    name: Night Shift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/run-department.mjs night-shift
+
+  village:
+    name: Village
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/run-department.mjs village
+
+  naughty_list:
+    name: Naughty List
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/run-department.mjs naughty-list
+
+  # Always runs and never fails: a red department job above means failing tests,
+  # not a broken submission.
+  submit:
+    name: Submit score
+    needs: [wrapping, night_shift, village, naughty_list]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/submit.mjs
+        continue-on-error: true
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SCORE_API_URL: ${{ vars.SCORE_API_URL }}
