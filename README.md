@@ -1,6 +1,6 @@
 # Santa's Factory
 
-It is the night of December 24 and the North Pole has broken down. Four departments are dark, the elves are stuck, and the gifts will not make it onto the sleigh. You have 24 hours and a crew of specialist Droids. Fix a department, push, and its light turns on at the [Guildmas board](https://factory.com/guildmas/board). Light all four and Christmas is saved.
+It is the night of December 24 and the North Pole has broken down. Four departments are dark, the elves are stuck, and the gifts will not make it onto the sleigh. You have 24 hours and a crew of specialist Droids. Fix a department, push, and its light turns on at the [Guildmas board](https://guildmas-staging-241067733383.us-central1.run.app/guildmas/board). Light all four and Christmas is saved.
 
 This is the finale of Factory's Advent of Droid. It is a solo game: your crew is your specialist Droids, never other people.
 

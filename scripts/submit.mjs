@@ -6,7 +6,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DEPARTMENTS } from './departments.mjs';
 
-const DEFAULT_URL = 'https://factory.com/guildmas/api/score';
+const DEFAULT_URL = 'https://guildmas-staging-241067733383.us-central1.run.app/guildmas/api/score';
 const PLACEHOLDER = 'PASTE-YOUR-PLAYER-CODE-HERE';
 const PLAYER_CODE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_ATTEMPTS = 3;
