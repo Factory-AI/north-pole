@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PUBLIC_REPO_LINES, guildmasPage, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
+import { PUBLIC_REPO_LINES, guildmasPage, rateLimitedReason, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
 
 test('before the start: says the finale is not open and when it opens, in Pacific and UTC', () => {
   const lines = windowMessage({ error: 'not_open', opens_at: '2026-12-12T17:00:00Z' });
@@ -73,4 +73,14 @@ test('4 of 4 adds the result card link', () => {
   const lines = scoredLines(needs, ['wrapping', 'night-shift', 'village', 'naughty-list'], 'https://factory.com/guildmas/api/score');
   assert.equal(lines[0], '### Score sent: 4/4 departments lit');
   assert.match(lines.join('\n'), /Christmas, shipped\. Get your result card at https:\/\/factory\.com\/guildmas\/result and share it with #AdventOfDroid\./);
+});
+
+test('a 429 says how many minutes to wait, rounded up, and how to re-run', () => {
+  assert.match(rateLimitedReason(600), /Try again in about 10 min: open this run and choose Re-run jobs › Re-run all jobs, or push again\./);
+  assert.match(rateLimitedReason(601), /in about 11 min/);
+  assert.match(rateLimitedReason(45), /in about 1 min/);
+});
+
+test('a 429 without a usable Retry-After still says to try again', () => {
+  for (const value of [undefined, Number.NaN, 0, -5]) assert.match(rateLimitedReason(value), /Try again in a few minutes:/);
 });

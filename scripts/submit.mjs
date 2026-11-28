@@ -158,8 +158,9 @@ async function post(url, body) {
       });
       if (response.status === 200) return { ok: true, json: await response.json().catch(() => ({})) };
       if (response.status === 429) {
-        // Wait the advertised time once, then give up: the limit is per player code.
-        if (rateLimited) return { ok: false, status: 429 };
+        // Wait once, at most MAX_RETRY_AFTER_SECONDS, then give up. The limit is per player code and
+        // per client address, and the address limit can ask for up to 10 minutes.
+        if (rateLimited) return { ok: false, status: 429, retryAfter: Number(response.headers.get('retry-after')) };
         rateLimited = true;
         const retryAfter = Number(response.headers.get('retry-after'));
         const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) : 5;
@@ -178,6 +179,17 @@ async function post(url, body) {
     }
   }
   return { ok: false, status: null, reason: last };
+}
+
+/**
+ * The reason shown when the score service still answers 429 after one wait.
+ * @param {number | undefined} retryAfterSeconds the Retry-After of the last 429
+ * @returns {string}
+ */
+export function rateLimitedReason(retryAfterSeconds) {
+  const when =
+    Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0 ? `in about ${Math.ceil(retryAfterSeconds / 60)} min` : 'in a few minutes';
+  return `Too many submissions in a short time, from this runner's network or for this player code. Try again ${when}: open this run and choose Re-run jobs › Re-run all jobs, or push again. Your tests are fine.`;
 }
 
 /**
@@ -261,7 +273,7 @@ async function main() {
   const reasons = {
     400: `The score service rejected the request. This is unexpected: ask for help at ${HELP_URL} and include the link to this run.`,
     404: 'The score service does not know this player code. Check that player.txt holds exactly the code from your Guildmas ticket.',
-    429: 'Too many submissions in a short time. Wait a minute and push again.',
+    429: rateLimitedReason(outcome.retryAfter),
   };
   const why = reasons[outcome.status] ?? `The score service could not be reached (${outcome.status ?? outcome.reason}). Your tests are fine; push again in a bit.`;
   summarize(['### Score not recorded', '', why, '', ...table(needs, null)]);
