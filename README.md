@@ -1,6 +1,6 @@
 # Santa's Factory
 
-It is the night of December 24 and the North Pole has broken down. Four departments are dark, the elves are stuck, and the gifts will not make it onto the sleigh. You have 24 hours. Fix a department, push, and its light turns on at the [Guildmas board](https://factory.com/guildmas/board). Light all four and Christmas is saved.
+It is the night of December 24 and the North Pole has broken down. Four departments are dark, the elves are stuck, and the gifts will not make it onto the sleigh. You have 24 hours. Fix a department, push, and its light turns on at the [Guildmas board](https://factory.com/guildmas/board). Light all four: Christmas, shipped.
 
 This is the finale of Factory's Advent of Droid. It is a solo game: your crew is your specialist Droids, never other people.
 
@@ -45,7 +45,7 @@ Each `test:` command prints every test that failed and why. That output is the b
 - Every push runs the four departments as four separate jobs in the **Actions** tab. A red job means that department's tests are failing. That is expected at the start.
 - After the four jobs, a **Submit score** job sends your player code, the commit and each department's pass/fail to Guildmas. Its summary shows which of your departments are lit. It never fails your push, even when the score service is unreachable. If it says it could not record the score, push again.
 - A department counts when its tests pass. Once lit, it stays lit and keeps the time of its first pass. Breaking it later does not unlight it.
-- The board groups players by departments lit. Everyone who lights all four saves Christmas and shares first place, however long it took. You show up on the board once your first department is lit.
+- The board groups players by departments lit. Everyone who lights all four ships Christmas and shares first place, however long it took. You show up on the board once your first department is lit.
 - The tests are the rules. Don't edit anything in a `test/` folder: finishers are re-checked against the original tests before any recognition, and edited tests won't count.
 - If `player.txt` still holds the placeholder, the tests still run and the score is skipped.
 

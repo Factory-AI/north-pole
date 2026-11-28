@@ -72,5 +72,5 @@ test('a recorded score links to the board', () => {
 test('4 of 4 adds the result card link', () => {
   const lines = scoredLines(needs, ['wrapping', 'night-shift', 'village', 'naughty-list'], 'https://factory.com/guildmas/api/score');
   assert.equal(lines[0], '### Score sent: 4/4 departments lit');
-  assert.match(lines.join('\n'), /Get your result card at https:\/\/factory\.com\/guildmas\/result and share it with #AdventOfDroid\./);
+  assert.match(lines.join('\n'), /Christmas, shipped\. Get your result card at https:\/\/factory\.com\/guildmas\/result and share it with #AdventOfDroid\./);
 });

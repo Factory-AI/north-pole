@@ -14,5 +14,5 @@ for (const department of DEPARTMENTS) {
   if (process.stdout.isTTY) process.stdout.write('\r\x1b[K');
   console.log(`  ${ok ? 'LIT  ' : 'DARK '} ${label} (${department.specialist})${ok ? '' : `  -> npm run test:${department.dir}`}`);
 }
-console.log(`\n  ${lit}/${DEPARTMENTS.length} departments lit${lit === DEPARTMENTS.length ? '. Christmas is saved!' : '.'}\n`);
+console.log(`\n  ${lit}/${DEPARTMENTS.length} departments lit${lit === DEPARTMENTS.length ? '. Christmas, shipped.' : '.'}\n`);
 process.exit(lit === DEPARTMENTS.length ? 0 : 1);

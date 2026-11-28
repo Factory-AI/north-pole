@@ -193,7 +193,7 @@ export function scoredLines(needs, lit, scoreUrl) {
   if (board) lines.push('', `See the board: ${board}`);
   const result = guildmasPage(scoreUrl, '/result');
   if (result && lit.length === DEPARTMENTS.length) {
-    lines.push('', `Christmas is saved. Get your result card at ${result} and share it with #AdventOfDroid.`);
+    lines.push('', `Christmas, shipped. Get your result card at ${result} and share it with #AdventOfDroid.`);
   }
   return lines;
 }
