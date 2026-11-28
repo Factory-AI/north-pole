@@ -53,6 +53,6 @@ Each `test:` command prints every test that failed and why. That output is the b
 
 - **Nothing on the board.** Open the latest run in the Actions tab and read the **Submit score** summary. "No player code yet" means `player.txt` still has the placeholder. "does not know this player code" means the code does not match your ticket.
 - **Actions did not run.** In a repo created from a template, open the Actions tab and enable workflows if asked.
-- **Too many submissions.** The score service rate limits each player. Wait a minute and push again.
+- **Too many submissions.** The score service limits submissions per player code and per runner network. The **Submit score** summary says how long to wait. Then open the run and choose Re-run jobs › Re-run all jobs, or push again.
 - **"This repo is public, so your score was not sent".** Anyone can read `player.txt` in a public repo. Make the repo private (Settings › General › Danger Zone › Change visibility) and push again.
 - **Still stuck?** Ask at https://github.com/Factory-AI/north-pole/discussions with a link to your latest Actions run. Never post your player code.
