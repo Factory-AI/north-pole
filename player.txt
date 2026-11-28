@@ -1,4 +1,5 @@
 # Paste your player code from your Guildmas ticket below, replacing the placeholder line.
 # Keep the code on a line by itself. Lines starting with # are ignored.
+# Keep this repo private: anyone who can read this file can score as you.
 # Then commit and push: your first score arrives within a minute or two.
 PASTE-YOUR-PLAYER-CODE-HERE
