@@ -17,7 +17,7 @@ const HELP_URL = 'https://github.com/Factory-AI/north-pole/discussions';
 export const PUBLIC_REPO_LINES = [
   '### This repo is public, so your score was not sent',
   '',
-  'Anyone can read player.txt in a public repo and score the finale as you. Make the repo private (Settings › General › Danger Zone › Change visibility), then push again. Your department tests still ran above.',
+  'Anyone can read player.txt in a public repo and score the finale as you. Make the repo private (Settings › General › Danger Zone › Change visibility), then push again. Keep it private until the finale closes on Dec 13 at 9:00 a.m. Pacific (17:00 UTC). Your department tests still ran above.',
 ];
 
 /**

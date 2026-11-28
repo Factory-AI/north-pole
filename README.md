@@ -7,7 +7,7 @@ This is the finale of Factory's Advent of Droid. It is a solo game: your crew is
 ## Start in 2 minutes
 
 1. Get your player code: sign in at https://factory.com/guildmas/ticket (free) and copy the code from your ticket.
-2. Click **Use this template**, then **Create a new repository**, and choose **Private**. Your player code lives in this repo, and a public repo isn't scored.
+2. Click **Use this template**, then **Create a new repository**, and choose **Private**. Your player code lives in this repo, and a public repo isn't scored. Keep it private until the finale closes on Dec 13 at 9:00 a.m. Pacific (17:00 UTC).
 3. Clone it, paste your player code over the placeholder line in `player.txt` (do this yourself: Droid is told not to touch that file), then commit and push: `git commit -am "Add my player code" && git push`. The **Submit score** summary in the Actions tab confirms your score was sent within a minute or two.
 4. Install Droid, Factory's coding agent (`curl -fsSL https://app.factory.ai/cli | sh` on macOS and Linux, `irm https://app.factory.ai/cli/windows | iex` on Windows), run `droid` in the repo and ask it to look at a department.
 

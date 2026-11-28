@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { guildmasPage, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
+import { PUBLIC_REPO_LINES, guildmasPage, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
 
 test('before the start: says the finale is not open and when it opens, in Pacific and UTC', () => {
   const lines = windowMessage({ error: 'not_open', opens_at: '2026-12-12T17:00:00Z' });
@@ -40,6 +40,10 @@ function eventFile(contents) {
 
 test('a public repo is detected from the GitHub event', () => {
   assert.equal(repoIsPublic(eventFile(JSON.stringify({ repository: { private: false } }))), true);
+});
+
+test('the public-repo message says to keep the repo private until the finale closes', () => {
+  assert.match(PUBLIC_REPO_LINES.join('\n'), /Keep it private until the finale closes on Dec 13 at 9:00 a\.m\. Pacific \(17:00 UTC\)/);
 });
 
 test('a private repo, a missing event or an unreadable event still submits', () => {
