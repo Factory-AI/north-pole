@@ -145,7 +145,13 @@ export function windowMessage(json) {
   return null;
 }
 
-async function post(url, body) {
+/**
+ * Sends the score, retrying network errors and 5xx, and waiting once on a 429.
+ * @param {string} url
+ * @param {unknown} body
+ * @param {(ms: number) => Promise<void>} [wait]
+ */
+export async function post(url, body, wait = sleep) {
   let last = 'no attempt made';
   let rateLimited = false;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -160,22 +166,22 @@ async function post(url, body) {
       if (response.status === 429) {
         // Wait once, at most MAX_RETRY_AFTER_SECONDS, then give up. The limit is per player code and
         // per client address, and the address limit can ask for up to 10 minutes.
-        if (rateLimited) return { ok: false, status: 429, retryAfter: Number(response.headers.get('retry-after')) };
+        if (rateLimited || attempt === MAX_ATTEMPTS) return { ok: false, status: 429, retryAfter: Number(response.headers.get('retry-after')) };
         rateLimited = true;
         const retryAfter = Number(response.headers.get('retry-after'));
         const seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) : 5;
-        await sleep(seconds * 1000);
+        await wait(seconds * 1000);
         continue;
       }
       if (response.status >= 500) {
         last = `HTTP ${response.status}`;
-        if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
+        if (attempt < MAX_ATTEMPTS) await wait(attempt * 3000);
         continue;
       }
       return { ok: false, status: response.status, json: response.status === 403 ? await response.json().catch(() => ({})) : undefined };
     } catch (error) {
       last = error instanceof Error ? error.name : 'network error';
-      if (attempt < MAX_ATTEMPTS) await sleep(attempt * 3000);
+      if (attempt < MAX_ATTEMPTS) await wait(attempt * 3000);
     }
   }
   return { ok: false, status: null, reason: last };

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { PUBLIC_REPO_LINES, guildmasPage, rateLimitedReason, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
+import { PUBLIC_REPO_LINES, guildmasPage, post, rateLimitedReason, repoIsPublic, scoredLines, windowMessage } from './submit.mjs';
 
 test('before the start: says the finale is not open and when it opens, in Pacific and UTC', () => {
   const lines = windowMessage({ error: 'not_open', opens_at: '2026-12-12T17:00:00Z' });
@@ -83,4 +83,33 @@ test('a 429 says how many minutes to wait, rounded up, and how to re-run', () =>
 
 test('a 429 without a usable Retry-After still says to try again', () => {
   for (const value of [undefined, Number.NaN, 0, -5]) assert.match(rateLimitedReason(value), /Try again in a few minutes:/);
+});
+
+async function postWith(responses) {
+  const realFetch = globalThis.fetch;
+  const statuses = [...responses];
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    const { status, retryAfter } = statuses.shift();
+    return new Response(status === 200 ? '{"lit":[]}' : '', { status, headers: retryAfter === undefined ? {} : { 'retry-after': String(retryAfter) } });
+  };
+  try {
+    return { outcome: await post('https://example.test/guildmas/api/score', {}, async () => {}), calls };
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
+test('a 429 on the last attempt, after server errors, is reported as rate limited, not as an outage', async () => {
+  const { outcome, calls } = await postWith([{ status: 503 }, { status: 503 }, { status: 429, retryAfter: 600 }]);
+  assert.equal(calls, 3);
+  assert.equal(outcome.status, 429);
+  assert.equal(outcome.retryAfter, 600);
+});
+
+test('a first 429 waits once and the retry can still score', async () => {
+  const { outcome, calls } = await postWith([{ status: 429, retryAfter: 1 }, { status: 200 }]);
+  assert.equal(calls, 2);
+  assert.equal(outcome.ok, true);
 });
